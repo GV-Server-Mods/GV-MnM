@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Definitions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+	<!-- Home tab: the MnM projector beside Keen's Projector on Keen's production row (Y 18); Keen's Projector moves from X 4 to X 6. Layout: GVK_Settings Docs/design/g-menu.md -->
+	<BlockPositions>
+		<BlockPosition>
+			<Name>Projector</Name>
+			<Position>
+				<X>6</X>
+				<Y>18</Y>
+			</Position>
+		</BlockPosition>
+		<BlockPosition>
+			<Name>MnM</Name>
+			<Position>
+				<X>7</X>
+				<Y>18</Y>
+			</Position>
+		</BlockPosition>
+	</BlockPositions>
+</Definitions>
