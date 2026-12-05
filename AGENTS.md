@@ -18,3 +18,7 @@ Triggers, loaded only when your task hits them:
 - When you render block icons (Icon Studio or Blender) or edit them (`Content/Textures/Icons`), load `se-dev-seut`.
 - When you write player-facing text (Workshop description, block descriptions, in-game text, release notes), load `elements-of-style`.
 - When you edit AGENTS.md or CLAUDE.md, load `writing-for-agents`.
+
+## Design and reference files
+
+Keep design notes, tool data, final renders, icons and reference images up to about 5 MB each in `Docs/design/<item>/`; put bigger sources (`.blend` work files, high-resolution reference sheets, videos) in `C:\Users\blayl\source\reference\GV_MnM\<item>\` and link them from the design doc, never only in a session scratchpad. Full rule: `~/.agents/AGENTS.md` §7.
