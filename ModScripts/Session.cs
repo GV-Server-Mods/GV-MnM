@@ -69,7 +69,7 @@ namespace AutoRepair
         public override void BeforeStart()
         {
             Instance = this;
-            MyAPIGateway.Multiplayer.RegisterMessageHandler(6200, Comms.MessageHandler);
+            MyAPIGateway.Multiplayer.RegisterSecureMessageHandler(6200, Comms.MessageHandler);
 
             if (MyAPIGateway.Session.IsServer)
             {
@@ -661,7 +661,7 @@ namespace AutoRepair
         protected override void UnloadData()
         {
             Instance = null;
-            MyAPIGateway.Multiplayer.UnregisterMessageHandler(6200, Comms.MessageHandler);
+            MyAPIGateway.Multiplayer.UnregisterSecureMessageHandler(6200, Comms.MessageHandler);
             //MyEntities.OnEntityCreate -= EntityCreated;
             if (controlsInit)
                 MyAPIGateway.TerminalControls.CustomControlGetter -= CreateControls;
