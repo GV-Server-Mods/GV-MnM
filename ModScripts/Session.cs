@@ -31,22 +31,39 @@ namespace AutoRepair
         public Config config;
         public static IMyTerminalControlOnOffSwitch refreshtoggle;
         public string token;
+        public MyDefinitionId tokenId;
+        public string tokenName = "";
         public IMyTerminalBlock current;
-        public bool inControlPanel;
-        //public long controlPanelId;
-        public List<IMyProjector> projectorBlocks = new List<IMyProjector>();
         private HashSet<IMyCubeGrid> gridGroup = new HashSet<IMyCubeGrid>();
         private List<IMyAssembler> assemblerBlocks = new List<IMyAssembler>();
+        private List<IMyTerminalBlock> tokenBlocks = new List<IMyTerminalBlock>();
         private Dictionary<string, MyFixedPoint> totalInventory = new Dictionary<string, MyFixedPoint>();
+        private long lastPanelBlockId;
+        private int lastPanelFrame = -1000;
 
-        public bool InControlPanel
+        // Tells the server a player is viewing this MnM's terminal, so it refreshes the ETC.
+        // The terminal calls getters on every redraw, so this sends at most once per 100 frames per block.
+        private void NotifyControlPanelOpen(IMyTerminalBlock block)
         {
-            get { return inControlPanel; }
-            set
-            {
-                inControlPanel = value;
-                Comms.SendControlPanelUpdate(value, current.EntityId);
-            }
+            int frame = MyAPIGateway.Session.GameplayFrameCounter;
+            if (block.EntityId == lastPanelBlockId && frame - lastPanelFrame < 100)
+                return;
+
+            lastPanelBlockId = block.EntityId;
+            lastPanelFrame = frame;
+            Comms.SendControlPanelUpdate(true, block.EntityId);
+        }
+
+        public void SetToken(string boostItem)
+        {
+            MyDefinitionId id;
+            if (!MyDefinitionId.TryParse(boostItem, out id))
+                return;
+
+            tokenId = id;
+            token = id.SubtypeName;
+            MyPhysicalItemDefinition def;
+            tokenName = MyDefinitionManager.Static.TryGetPhysicalItemDefinition(id, out def) ? def.DisplayNameText : token;
         }
 
         public override void BeforeStart()
@@ -107,7 +124,7 @@ namespace AutoRepair
                     string info = label.Label.ToString();
                     if (info.Contains("Spend"))
                     {
-                        label.Label = MyStringId.GetOrCompute($"Spend {GetTokenAmount()} {token}\nfor {TimeSpan.FromSeconds(config.boostTime * GetTokenAmount())} of boost");
+                        label.Label = MyStringId.GetOrCompute(TokenLabelText());
                         label.UpdateVisual();
                         label.RedrawControl();
                         break;
@@ -198,7 +215,7 @@ namespace AutoRepair
             tokenLabel.Enabled = Block => true;
             tokenLabel.SupportsMultipleBlocks = false;
             tokenLabel.Visible = Block => IsProjector(Block);
-            tokenLabel.Label = MyStringId.GetOrCompute($"Spend {GetTokenAmount()} {token}\nfor {TimeSpan.FromSeconds(config.boostTime * GetTokenAmount())} of boost");
+            tokenLabel.Label = MyStringId.GetOrCompute(TokenLabelText());
             MyAPIGateway.TerminalControls.AddControl<IMyProjector>(tokenLabel);
             controls.Add(tokenLabel);
 
@@ -207,7 +224,7 @@ namespace AutoRepair
             text.Enabled = Block => true;
             text.SupportsMultipleBlocks = false;
             text.Visible = Block => IsProjector(Block);
-            text.Title = MyStringId.GetOrCompute("To Spend");
+            text.Title = MyStringId.GetOrCompute("Amount To Spend On Boost");
             text.Getter = Block => GetText(Block);
             text.Setter = (Block, Builder) => SetText(Block, Builder);
             MyAPIGateway.TerminalControls.AddControl<IMyProjector>(text);
@@ -349,13 +366,18 @@ namespace AutoRepair
         {
             StringBuilder builder = new StringBuilder();
 
-            if (logic.settings.AllowRepairs && !logic.settings.AllowBuild)
+            bool building = logic.BuildEnabled;
+
+            if (logic.settings.AllowBuild && !building)
+                builder.Append("\nBuilding needs the Multigrid Projector plugin.\n");
+
+            if (logic.settings.AllowRepairs && !building)
                 builder.Append("\n~~ Components Missing for Repairs ONLY ~~\n");
 
-            if (!logic.settings.AllowRepairs && logic.settings.AllowBuild)
+            if (!logic.settings.AllowRepairs && building)
                 builder.Append("\n~~ Components Missing for Building Projection ONLY ~~\n");
 
-            if (logic.settings.AllowRepairs && logic.settings.AllowBuild)
+            if (logic.settings.AllowRepairs && building)
                 builder.Append("\n~~ Components Missing for Both Repairs and Building Projection ~~\n");
 
             builder.Append("\n Component   |   Qty\n");
@@ -441,55 +463,61 @@ namespace AutoRepair
             return logic.settings.TokensToAdd;
         }
 
-        private bool CheckInventories(Logic logic)
+        private string TokenLabelText()
         {
-            /*MyDefinitionId id;
-            MyDefinitionId.TryParse(config.boostItem, out id);
-            if (id == null) return false;
+            int amount = GetTokenAmount();
+            return $"Spend {amount} {tokenName}\nfor {TimeSpan.FromSeconds(config.boostTime * amount)} of boost";
+        }
 
-            MyDefinitionBase def;
-            MyDefinitionManager.Static.TryGetDefinition(id, out def);
-            if (def == null) return false;*/
-
+        // Counts the boost item (exact item id) in the projector's connected inventories, skipping enemy-owned blocks.
+        private MyFixedPoint CountTokens(IMyTerminalBlock projector, MyFixedPoint stopAt)
+        {
             MyFixedPoint tokens = 0;
-            MyFixedPoint tokensNeeded = logic.settings.TokensToAdd;
+            long owner = projector.OwnerId;
 
-            List<IMyTerminalBlock> fatBlocks = new List<IMyTerminalBlock>();
-            MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(current.CubeGrid).GetBlocksOfType(fatBlocks, x => x.HasInventory);
+            tokenBlocks.Clear();
+            MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(projector.CubeGrid).GetBlocksOfType(tokenBlocks,
+                x => x.HasInventory && x.GetUserRelationToOwner(owner) != MyRelationsBetweenPlayerAndBlock.Enemies);
 
-            foreach(var bk in fatBlocks)
+            foreach (var bk in tokenBlocks)
             {
-                MyInventory blockInv = (MyInventory)bk.GetInventory();
-                if (blockInv == null) continue;
+                IMyInventory inv = bk.GetInventory();
+                if (inv == null) continue;
 
-                var invList = blockInv.GetItems();
-                foreach (var item in invList)
-                {
-                    if (item.Content.SubtypeName.Contains(token))
-                        tokens += item.Amount;
-
-                    if (tokens >= tokensNeeded) return true;
-                }
-
-                if (tokens >= tokensNeeded) return true;
+                tokens += inv.GetItemAmount(tokenId);
+                if (tokens >= stopAt) break;
             }
 
-            return false;
+            tokenBlocks.Clear();
+            return tokens;
         }
 
         private void AddBoostTime(IMyTerminalBlock block)
         {
             var logic = block.GameLogic.GetAs<Logic>();
-            if (logic == null) return;
+            if (logic == null || logic.settings == null) return;
 
-            bool flag = CheckInventories(logic);
-            if (flag)
-                Comms.RemoveCompFromInventory(block.CubeGrid.EntityId, token, logic.settings.TokensToAdd);
-            else
-                Audio.PlayClip("RealHudUnable");
+            int amount = logic.settings.TokensToAdd;
+            if (amount <= 0)
+            {
+                Audio.PlayClip("RealHudUnable", "Enter an amount to spend first");
+                return;
+            }
 
-            if (flag)
-                logic.settings.TokenTimer += config.boostTime * logic.settings.TokensToAdd;
+            MyFixedPoint have = CountTokens(block, amount);
+            if (have < amount)
+            {
+                Audio.PlayClip("RealHudUnable", $"Need {amount} {tokenName} in connected inventories (have {have.ToIntSafe()})");
+                return;
+            }
+
+            int seconds = config.boostTime * amount;
+            Comms.RemoveCompFromInventory(block.CubeGrid.EntityId, token, amount);
+            logic.settings.TokenTimer += seconds;
+            if (!logic.settings.BoostEnabled)
+                logic.settings.BoostEnabled = true;
+
+            MyAPIGateway.Utilities.ShowNotification($"Added {TimeSpan.FromSeconds(seconds)} of boost", 5000, "Green");
         }
 
         private StringBuilder GetText(IMyTerminalBlock block)
@@ -570,7 +598,9 @@ namespace AutoRepair
             var logic = block.GameLogic.GetAs<Logic>();
             if (logic == null) return false;
 
-            InControlPanel = true;
+            if (logic.settings == null) return false;
+
+            NotifyControlPanelOpen(block);
             return logic.settings.Enabled;
         }
 

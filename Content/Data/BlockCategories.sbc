@@ -11,6 +11,7 @@
 			<StrictSearch>true</StrictSearch>
 			<ItemIds>
 				<string>Projector/MnMLarge</string>
+				<string>Projector/MnMSmall</string>
 			</ItemIds>
 		</Category>
 		<Category xsi:type="MyObjectBuilder_GuiBlockCategoryDefinition">

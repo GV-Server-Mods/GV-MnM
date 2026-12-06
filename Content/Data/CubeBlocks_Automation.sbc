@@ -8,7 +8,7 @@
       </Id>
       <DisplayName>MnM Projector</DisplayName>
       <Icon>Textures\Icons\MnMIcon.dds</Icon>
-      <Description>Manufacturing and Maintenence Advanced Projector for auto build and repair using components from any connected cargo.</Description>
+      <Description>Manufacturing and Maintenance Advanced Projector for auto build and repair using components from any connected cargo.</Description>
       <CubeSize>Large</CubeSize>
       <BlockTopology>TriangleMesh</BlockTopology>
       <Size x="1" y="1" z="1" />
@@ -60,7 +60,7 @@
       </Id>
       <DisplayName>MnM Projector</DisplayName>
       <Icon>Textures\Icons\MnMIcon.dds</Icon>
-      <Description>Manufacturing and Maintenence Advanced Projector for auto build and repair using components from any connected cargo.</Description>
+      <Description>Manufacturing and Maintenance Advanced Projector for auto build and repair using components from any connected cargo.</Description>
       <CubeSize>Small</CubeSize>
       <BlockTopology>TriangleMesh</BlockTopology>
       <Size x="1" y="1" z="1" />

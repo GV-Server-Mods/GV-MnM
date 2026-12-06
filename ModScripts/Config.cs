@@ -7,6 +7,7 @@ using System.Text;
 using System.Threading.Tasks;
 using System.Xml.Serialization;
 using VRage.Game;
+using VRage.Utils;
 
 namespace AutoRepair
 {
@@ -26,28 +27,45 @@ namespace AutoRepair
         {
         }
 
+        // Keeps values that would break the timers or the build loop in a safe range.
+        public void Clamp()
+        {
+            if (boostAmount < 0.1f) boostAmount = 1f;
+            if (baseAmount < 0.01f) baseAmount = 0.01f;
+            if (boostTime < 0) boostTime = 0;
+            if (zeroTimeBlocksPerPass < 1) zeroTimeBlocksPerPass = 1;
+            if (zeroTimeBlocksPerPass > 100) zeroTimeBlocksPerPass = 100;
+            if (boostItem == null) boostItem = "";
+        }
+
         public static Config LoadConfig()
         {
             Config config = new Config();
-            if (MyAPIGateway.Utilities.FileExistsInWorldStorage("Config.xml", typeof(Config)) == true)
+            try
             {
-                var reader = MyAPIGateway.Utilities.ReadFileInWorldStorage("Config.xml", typeof(Config));
-                config = MyAPIGateway.Utilities.SerializeFromXML<Config>(reader.ReadToEnd());
-                reader.Close();
-            }
-            else
-            {
-                using (var writer = MyAPIGateway.Utilities.WriteFileInWorldStorage("Config.xml", typeof(Config)))
+                if (MyAPIGateway.Utilities.FileExistsInWorldStorage("Config.xml", typeof(Config)))
                 {
-                    writer.Write(MyAPIGateway.Utilities.SerializeToXML<Config>(config));
-                    writer.Close();
+                    using (var reader = MyAPIGateway.Utilities.ReadFileInWorldStorage("Config.xml", typeof(Config)))
+                    {
+                        config = MyAPIGateway.Utilities.SerializeFromXML<Config>(reader.ReadToEnd()) ?? new Config();
+                    }
+                }
+                else
+                {
+                    using (var writer = MyAPIGateway.Utilities.WriteFileInWorldStorage("Config.xml", typeof(Config)))
+                    {
+                        writer.Write(MyAPIGateway.Utilities.SerializeToXML<Config>(config));
+                    }
                 }
             }
+            catch (Exception ex)
+            {
+                MyLog.Default.WriteLineAndConsole($"M&M Config.xml could not be read, using defaults: {ex}");
+                config = new Config();
+            }
 
-            MyDefinitionId id;
-            if (MyDefinitionId.TryParse(config.boostItem, out id))
-                Session.Instance.token = id.SubtypeName;
-
+            config.Clamp();
+            Session.Instance.SetToken(config.boostItem);
             return config;
         }
     }

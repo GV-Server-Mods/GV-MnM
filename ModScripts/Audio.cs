@@ -16,8 +16,11 @@ namespace AutoRepair
         private static IMyEntity currentEmitter;
         private static MyEntity3DSoundEmitter emitter;
 
-        public static void PlayClip(string clip)
+        public static void PlayClip(string clip, string message)
         {
+            if (!string.IsNullOrEmpty(message))
+                MyAPIGateway.Utilities.ShowNotification(message, 5000, "Red");
+
             IMyEntity controlledEntity = MyAPIGateway.Session.LocalHumanPlayer?.Controller?.ControlledEntity?.Entity;
             if (controlledEntity == null) return;
 
@@ -30,7 +33,6 @@ namespace AutoRepair
             if (emitter == null) return;
             var soundPair = new MySoundPair(clip);
             emitter.PlaySound(soundPair);
-            MyVisualScriptLogicProvider.ShowNotification("Not enough components", 5000, "Red");
         }
     }
 }

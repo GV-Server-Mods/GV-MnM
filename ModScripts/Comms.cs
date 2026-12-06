@@ -207,6 +207,19 @@ namespace AutoRepair
             MyAPIGateway.Multiplayer.SendMessageToOthers(6200, sendData);
         }
 
+        public static void SendDetailInfo(string text, long blockId, ulong steamId)
+        {
+            ObjectContainer objectContainer = new ObjectContainer()
+            {
+                text = text,
+                blockId = blockId
+            };
+
+            CommsPackage package = new CommsPackage(DataType.DetailInfo, objectContainer);
+            var sendData = MyAPIGateway.Utilities.SerializeToBinary(package);
+            MyAPIGateway.Multiplayer.SendMessageTo(6200, sendData, steamId);
+        }
+
         public static void RemoveCompFromInventory(long gridId, string item, MyFixedPoint amount)
         {
             ObjectContainer objectContainer = new ObjectContainer()
@@ -249,6 +262,9 @@ namespace AutoRepair
                     if (logic == null) return;
 
                     SendSettings(logic.settings, packet.blockId, packet.steamId);
+                    // The info text is only broadcast when it changes, so a joining player gets the current one here.
+                    if (logic.myDetailInfo != null)
+                        SendDetailInfo(logic.myDetailInfo, packet.blockId, packet.steamId);
                     return;
                 }
 
@@ -278,12 +294,15 @@ namespace AutoRepair
                     var logic = entity.GameLogic.GetAs<Logic>();
                     if (logic == null) return;
 
+                    if (logic.myDetailInfo == packet.text) return;
                     logic.myDetailInfo = packet.text;
                     var terminal = entity as IMyTerminalBlock;
                     if (terminal == null) return;
 
                     terminal.RefreshCustomInfo();
-                    Session.RefreshControls(terminal);
+                    // Only force a redraw when the player is looking at this block's terminal.
+                    if (Session.Instance.current == terminal)
+                        Session.RefreshControls(terminal);
                     return;
                 }
 
@@ -298,15 +317,15 @@ namespace AutoRepair
 
                 if (package.Type == DataType.SendConfig)
                 {
+                    // Only the server sends config; never let a client replace the server's.
+                    if (MyAPIGateway.Session.IsServer) return;
+
                     var packet = MyAPIGateway.Utilities.SerializeFromBinary<ObjectContainer>(package.Data);
-                    if (packet == null) return;
+                    if (packet == null || packet.config == null) return;
 
+                    packet.config.Clamp();
                     Session.Instance.config = packet.config;
-
-                    MyDefinitionId id;
-                    if (MyDefinitionId.TryParse(packet.config.boostItem, out id))
-                        Session.Instance.token = id.SubtypeName;
-
+                    Session.Instance.SetToken(packet.config.boostItem);
                     return;
                 }
 
@@ -321,41 +340,28 @@ namespace AutoRepair
                     IMyCubeGrid grid = entity as IMyCubeGrid;
                     if (grid == null) return;
 
-                    MyFixedPoint amountNeeded = packet.amount;
+                    // Only ever remove the configured boost item, whatever the packet's text says.
+                    MyDefinitionId boostId;
+                    if (!MyDefinitionId.TryParse(Session.Instance.config.boostItem, out boostId)) return;
 
+                    MyFixedPoint amountNeeded = packet.amount;
+                    if (amountNeeded <= 0) return;
+
+                    long gridOwner = grid.BigOwners.Count > 0 ? grid.BigOwners[0] : 0;
                     List<IMyTerminalBlock> fatBlocks = new List<IMyTerminalBlock>();
-                    MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid).GetBlocksOfType(fatBlocks, x => x.HasInventory);
+                    MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid).GetBlocksOfType(fatBlocks,
+                        x => x.HasInventory && x.GetUserRelationToOwner(gridOwner) != MyRelationsBetweenPlayerAndBlock.Enemies);
 
                     foreach (var bk in fatBlocks)
                     {
-                        MyInventory blockInv = (MyInventory)bk.GetInventory();
-                        if (blockInv == null) return;
+                        IMyInventory inv = bk.GetInventory();
+                        if (inv == null) continue;
 
-                        IMyInventory inv = blockInv as IMyInventory;
-                        var invList = blockInv.GetItems();
+                        MyFixedPoint take = MyFixedPoint.Min(inv.GetItemAmount(boostId), amountNeeded);
+                        if (take <= 0) continue;
 
-                        foreach (var item in invList)
-                        {
-                            if (!item.Content.SubtypeName.Contains(packet.text)) continue;
-                            if (amountNeeded == item.Amount)
-                            {
-                                inv.RemoveItemAmount(item, item.Amount);
-                                return;
-                            }
-
-                            if (amountNeeded > item.Amount)
-                            {
-                                amountNeeded -= (int)item.Amount;
-                                inv.RemoveItemAmount(item, item.Amount);
-                                continue;
-                            }
-                            else
-                            {
-                                inv.RemoveItemAmount(item, amountNeeded);
-                                return;
-                            }
-                        }
-
+                        inv.RemoveItemsOfType(take, boostId);
+                        amountNeeded -= take;
                         if (amountNeeded <= 0) break;
                     }
 
@@ -427,10 +433,14 @@ namespace AutoRepair
                     if (!MyAPIGateway.Entities.TryGetEntityById(packet.blockId, out entity)) return;
 
                     IMyAssembler assembler = entity as IMyAssembler;
-                    if (assembler == null) return;
+                    if (assembler == null || packet.comps == null) return;
 
+                    int queued = 0;
                     foreach (var comp in packet.comps)
                     {
+                        if (++queued > 100) break;
+                        if (comp.amount < 1 || comp.amount > 100000) continue;
+
                         MyDefinitionId id = new MyDefinitionId(typeof(MyObjectBuilder_Component), comp.item);
                         MyBlueprintDefinitionBase bluePrintDefBase = null;
                         MyDefinitionManager.Static.TryGetBlueprintDefinitionByResultId(id, out bluePrintDefBase);

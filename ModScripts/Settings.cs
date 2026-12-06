@@ -16,11 +16,13 @@ namespace AutoRepair
         Missing_Components,
         Completed,
         Not_Static,
-        Velocity_Must_Be_0,
+        Speed_Must_Be_Under_2_m_s,
         Not_Enough_Completed_Blocks,
         Ready_To_Activate,
         Projector_Needs_Owner,
-        Not_Majority_Owner_Of_Grid
+        Not_Majority_Owner_Of_Grid,
+        Building_Needs_MGP,
+        No_Containers
     }
 
     public enum Mode

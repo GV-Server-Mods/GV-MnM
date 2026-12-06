@@ -68,6 +68,7 @@ namespace AutoRepair
         public ConstructType myConstructType;
         public FailReasonType myLastFailReason = FailReasonType.None;
         public MultigridProjector.Api.BlockLocation? myMGPBlockLocation;
+        public int myRequeueCount;
 
         public bool IsFatBlock
         {
@@ -106,6 +107,7 @@ namespace AutoRepair
 
         int GetBlockBuildTimeTotal();
         void GetMissingComponentsAll(Dictionary<string, int> someMissingComponents);
+        bool Requeue(BlockToConstruct aBlock);
 
     }
 
@@ -117,7 +119,7 @@ namespace AutoRepair
         public int TotalBlocks { get; protected set; }
         public int RemainingBlocks { get { return myFoundBlocks.Count; } }
 
-        public bool IsBuilding { get { return Logic.settings.AllowBuild; } }
+        public bool IsBuilding { get { return Logic.BuildEnabled; } }
         public bool IsRepairing { get { return Logic.settings.AllowRepairs; } }
 
         protected float WelderSpeed { get { return Logic.WelderSpeed; } }
@@ -126,6 +128,18 @@ namespace AutoRepair
         protected Queue<BlockToConstruct> myFoundBlocks = new Queue<BlockToConstruct>();
 
         protected List<IMyCubeGrid> myCubeGridsScratchpad = new List<IMyCubeGrid>();
+
+        // Puts back a block that failed when its timer ended (components taken, cell blocked), once.
+        // A second failure drops it (returns false), so a block that can never be done doesn't keep the job running.
+        public bool Requeue(BlockToConstruct aBlock)
+        {
+            if (aBlock == null || aBlock.myRequeueCount >= 1)
+                return false;
+
+            aBlock.myRequeueCount++;
+            myFoundBlocks.Enqueue(aBlock);
+            return true;
+        }
 
         protected bool AppendDamagedBlock(IMySlimBlock block)
         {
@@ -328,6 +342,11 @@ namespace AutoRepair
                                     }
                                 }
                             }
+
+                            // Welded fully by someone else since it was queued: nothing left to do.
+                            if (block.myConstructType == ConstructType.Build &&
+                                Logic.MGPAdapter.GetBlockState(Projector, block) == MultigridProjector.Api.BlockState.FullyBuilt)
+                                break;
 
                             // We cannot build this block at this time.
                             // Note: We do not requeue if the projector has no projected grid

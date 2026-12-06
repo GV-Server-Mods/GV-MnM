@@ -4,7 +4,7 @@ MnM Projector (Manufacturing and Maintenance) for the GV servers: an advanced pr
 
 ## Philosophy
 - **Printing and repair without scripts or LCDs.** The projector does the work from connected cargo.
-- **One at a time.** A construct runs one active MnM, and it must be stationary.
+- **One at a time.** A construct runs one active MnM, and it must be parked (under 2 m/s, so jittering rovers still count).
 
 ## Requirements
 Loaded with the rest of the server mods ([Steam collection](https://steamcommunity.com/sharedfiles/filedetails/?id=2650582206)). Where it may be used is set by the GVK zone rules, not here.

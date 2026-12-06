@@ -52,9 +52,14 @@ namespace AutoRepair
             get { return myDetailInfo; }
             set
             {
+                // Players get the text only when it changes; joining players get it with their settings.
+                if (myDetailInfo == value)
+                    return;
+
                 myDetailInfo = value;
                 Projector.RefreshCustomInfo();
-                Session.RefreshControls(Projector);
+                if (!isDedicated)
+                    Session.RefreshControls(Projector);
                 Comms.SyncDetailInfo(myDetailInfo, Projector.EntityId);
             }
         }
@@ -71,6 +76,8 @@ namespace AutoRepair
         public List<IMyCubeGrid> myGridGroupScratchpad = new List<IMyCubeGrid>();
 
         private int retryCount = 0;
+        private int mySettingsRequests;
+        private IMyCubeGrid mySubscribedGrid;
 
         private bool myHasRunConstructionInit;
         private bool myHasCompletedConstruction;
@@ -82,6 +89,15 @@ namespace AutoRepair
         // MGP - Multi-Grid Projector
         static private MGPAdapter myMGPAdapter;
         static public MGPAdapter MGPAdapter => myMGPAdapter ?? (myMGPAdapter = new MGPAdapter() );
+
+        // Since the ~2026-11-20 game hotfix the vanilla projector refuses to build for the MnM, so building needs MGP.
+        // Repairs don't. A client can't see the server's MGP, so on a client this follows Allow Building.
+        static public bool BuildPathAvailable => MGPAdapter.Available;
+        public bool BuildEnabled => settings.AllowBuild && (BuildPathAvailable || !isServer);
+
+        // Blocks dropped after failing twice in the current job.
+        private int myFailedBuilds;
+        private int myFailedRepairs;
 
 
 
@@ -100,6 +116,7 @@ namespace AutoRepair
             isDedicated = MyAPIGateway.Utilities.IsDedicated;
             Projector = Entity as IMyProjector;
             gameThreadId = Environment.CurrentManagedThreadId;
+            myInventoryHelper.Owner = Projector;
 
             if (Projector.CubeGrid?.Physics == null)
                 return;
@@ -114,9 +131,10 @@ namespace AutoRepair
                 settings = LoadSettings();
             }
             else
+            {
+                mySettingsRequests++;
                 Comms.RequestSettings(MyAPIGateway.Multiplayer.MyId, Projector.EntityId);
-
-            Session.Instance.projectorBlocks.Add(Projector);
+            }
         }
 
         public override void UpdateBeforeSimulation10()
@@ -159,6 +177,15 @@ namespace AutoRepair
                         }
                         else
                         {
+                            // A repair block ground away or destroyed during its timer is dropped at once.
+                            if (myActiveBlock != null && myActiveBlock.IsValid() &&
+                                myActiveBlock.myBlockToConstruct.myConstructType == ConstructType.Repair &&
+                                myActiveBlock.myBlockToConstruct.myBlock.IsDestroyed)
+                            {
+                                myActiveBlock = null;
+                                settings.BuildTimer = 0;
+                            }
+
                             if (myActiveBlock != null)
                                 Boost();
 
@@ -221,26 +248,33 @@ namespace AutoRepair
                                             hasComponents = myInventoryHelper.GetInventoriesContainingMissingComponents(Projector.CubeGrid, myActiveBlock.myMissingComponents, myActiveBlock.myInventories);
                                         }
 
+                                        bool done = false;
                                         if (hasComponents)
                                         {
                                             switch (myActiveBlock.myBlockToConstruct.myConstructType)
                                             {
                                                 case ConstructType.Build:
-//                                                    MyLog.Default.WriteLineAndConsole($"M&M MoveAndBuild ActiveBlock {myActiveBlock.myBlockToConstruct.myBlock.BlockDefinition.DisplayNameText}");
-                                                    MoveAndBuild(myActiveBlock);
-                                                    myActiveBlock = null;
+                                                    done = MoveAndBuild(myActiveBlock);
                                                     break;
-                                            case ConstructType.Repair:
-//                                                    MyLog.Default.WriteLineAndConsole($"M&M MoveAndRepair ActiveBlock {myActiveBlock.myBlockToConstruct.myBlock.BlockDefinition.DisplayNameText}");
-                                                    MoveAndRepair(myActiveBlock);
-                                                    myActiveBlock = null;
+                                                case ConstructType.Repair:
+                                                    done = MoveAndRepair(myActiveBlock);
                                                     break;
                                             }
                                         }
-                                        else
+
+                                        // Components taken during the timer, or the cell was blocked: try this block once more later.
+                                        // A repair block destroyed meanwhile is simply gone, not a failure.
+                                        bool gone = myActiveBlock.myBlockToConstruct.myConstructType == ConstructType.Repair &&
+                                            myActiveBlock.myBlockToConstruct.myBlock.IsDestroyed;
+                                        if (!done && !gone && !myBlockSource.Requeue(myActiveBlock.myBlockToConstruct))
                                         {
-                                            myActiveBlock = null;
+                                            if (myActiveBlock.myBlockToConstruct.myConstructType == ConstructType.Build)
+                                                myFailedBuilds++;
+                                            else
+                                                myFailedRepairs++;
                                         }
+
+                                        myActiveBlock = null;
                                     }
                                 }
                             }
@@ -264,8 +298,13 @@ namespace AutoRepair
                 {
                     if (isServer)
                         settings = LoadSettings();
-                    else
+                    else if (mySettingsRequests < 5)
+                    {
+                        // Projected MnM blocks have no server copy and never get an answer; stop asking after a few tries.
+                        // Opening the terminal asks again (Session.CreateControls).
+                        mySettingsRequests++;
                         Comms.RequestSettings(MyAPIGateway.Multiplayer.MyId, Projector.EntityId);
+                    }
                     return;
                 }
 
@@ -276,6 +315,12 @@ namespace AutoRepair
                     return;
 
                 myCanConstruct = CanConstruct();
+
+                // A start-up check that failed earlier (moving, ownership) clears once it passes, so the panel
+                // shows "Ready To Activate" again. Job results (Completed, Missing_Components) stay on screen.
+                if (myCanConstruct && IsStartCheckError(results))
+                    results = RepairErrors.None;
+
                 if (settings.Activated)
                 {
                     // QUERY: This seems fragile, like it might overwrite more valuable repair state.
@@ -296,6 +341,16 @@ namespace AutoRepair
             {
                 MyLog.Default.WriteLineAndConsole($"M&M UpdateBeforeSimulation100 Exception: {ex}");
             }
+        }
+
+        private static bool IsStartCheckError(RepairErrors error)
+        {
+            return error == RepairErrors.Speed_Must_Be_Under_2_m_s ||
+                error == RepairErrors.Not_Static ||
+                error == RepairErrors.Not_Enough_Completed_Blocks ||
+                error == RepairErrors.Projector_Needs_Owner ||
+                error == RepairErrors.Not_Majority_Owner_Of_Grid ||
+                error == RepairErrors.Building_Needs_MGP;
         }
 
         private void Boost()
@@ -359,8 +414,9 @@ namespace AutoRepair
 
 //                MyLog.Default.WriteLineAndConsole($"M&M MoveAndBuild B");
 
-                // BUG: This seem late. Remove or move above the positioning.
-                Projector.UpdateOffsetAndRotation();
+                // Removed Projector.UpdateOffsetAndRotation() here: it remapped and reloaded the whole blueprint and
+                // broadcast an offset change after every block. BuildInternal already hides the built block's hologram,
+                // and each client's projector refreshes when the new block is added to its grid.
 
                 // NOTE: Reacquire the block by position.
                 blockToBuild = blockCubeGrid.GetCubeBlock(blockPos);
@@ -509,14 +565,11 @@ namespace AutoRepair
 
 //                MyLog.Default.WriteLineAndConsole($"M&M MoveAndRepair G");
 
-                if (cubeBlock != null)
+                // Repair keeps a block's owner and share mode, as hand welding does. Only blocks with no owner get one.
+                if (cubeBlock != null && cubeBlock.OwnerId == 0)
                 {
                     var owner = Projector.CubeGrid.BigOwners[0] != 0 ? Projector.CubeGrid.BigOwners[0] : Projector.OwnerId;
-                    if ( cubeBlock.OwnerId != owner )
-                    {
-                        cubeBlock.ChangeBlockOwnerRequest(0, MyOwnershipShareModeEnum.Faction);
-                        cubeBlock.ChangeBlockOwnerRequest(owner, MyOwnershipShareModeEnum.Faction);
-                    }
+                    cubeBlock.ChangeBlockOwnerRequest(owner, MyOwnershipShareModeEnum.Faction);
                 }
 
                 return true;
@@ -564,10 +617,18 @@ namespace AutoRepair
                 }
             }
 
+            if (settings.AllowBuild && !settings.AllowRepairs && !BuildEnabled)
+            {
+                results = RepairErrors.Building_Needs_MGP;
+                return false;
+            }
+
             if (Session.Instance.config.built <= 0)
                 return true;
 
-            if (settings.AllowRepairs && !settings.AllowBuild)
+            // A client can't tell whether the server has MGP, so with repairs on it lets Activate through;
+            // the server runs the real check.
+            if (settings.AllowRepairs && (!BuildEnabled || !isServer))
                 return true;
 
             if (!Projector.IsProjecting)
@@ -625,7 +686,7 @@ namespace AutoRepair
 
             if (gridSpeed > 2)
             {
-                results = RepairErrors.Velocity_Must_Be_0;
+                results = RepairErrors.Speed_Must_Be_Under_2_m_s;
                 return false;
             }
             return true;
@@ -675,6 +736,9 @@ namespace AutoRepair
 
         private void CheckIsWorking(IMyCubeBlock block)
         {
+            if (settings == null)
+                return;
+
             if (!Projector.IsWorking)
             {
                 ConstructionReset();
@@ -739,7 +803,9 @@ namespace AutoRepair
 
                 if (settings.Activated && !myHasCompletedConstruction)
                 {
-                    myDetailBuilder.AppendLine($"Status: Constructing {myBlockSource.RemainingBlocks}/{myBlockSource.TotalBlocks}");
+                    // The block being worked on counts as remaining until it is done.
+                    int remaining = myBlockSource.RemainingBlocks + (myActiveBlock != null ? 1 : 0);
+                    myDetailBuilder.AppendLine($"Status: Constructing {remaining}/{myBlockSource.TotalBlocks}");
                     myDetailBuilder.AppendLine($"   ETC: {TimeSpan.FromSeconds(myConstructionCompleteETC)}");
 
                     if (myActiveBlock != null && myActiveBlock.IsValid())
@@ -754,9 +820,24 @@ namespace AutoRepair
                 else
                     myDetailBuilder.AppendLine("Status: Idle");
 
-                if (results != RepairErrors.None)
+                if (settings.AllowBuild && !BuildPathAvailable)
+                    myDetailBuilder.AppendLine(settings.AllowRepairs
+                        ? "Building needs the Multigrid Projector plugin. Repairing only."
+                        : "Building needs the Multigrid Projector plugin.");
+
+                bool failed = myFailedBuilds + myFailedRepairs > 0;
+                string tag = Session.Instance.config.containerTag;
+                if (results == RepairErrors.No_Containers)
+                    myDetailBuilder.AppendLine(string.IsNullOrEmpty(tag)
+                        ? "   Job Result: No containers on this grid"
+                        : $"   Job Result: No containers tagged {tag}. Add {tag} to a container's name.");
+                else if (results == RepairErrors.Completed && failed)
+                    myDetailBuilder.AppendLine($"   Job Result: {FailedBlocksText()}");
+                else if (results != RepairErrors.None && results != RepairErrors.Building_Needs_MGP)
                 {
                     myDetailBuilder.AppendLine($"   Job Result:{results}");
+                    if (results == RepairErrors.Missing_Components && failed)
+                        myDetailBuilder.AppendLine($"   {FailedBlocksText()}");
                 }
             }
 
@@ -764,6 +845,18 @@ namespace AutoRepair
                 myDetailBuilder.AppendLine(text);
 
             DetailInfo = myDetailBuilder.ToString();
+        }
+
+        private string FailedBlocksText()
+        {
+            string built = myFailedBuilds == 1 ? "1 block" : $"{myFailedBuilds} blocks";
+            string repaired = myFailedRepairs == 1 ? "1 block" : $"{myFailedRepairs} blocks";
+
+            if (myFailedRepairs == 0)
+                return $"Stopped: {built} could not be built";
+            if (myFailedBuilds == 0)
+                return $"Stopped: {repaired} could not be repaired";
+            return $"Stopped: {built} could not be built, {repaired} could not be repaired";
         }
 
         public void GetMissingComponentsCustom(IMySlimBlock block, ref Dictionary<string, int> dict)
@@ -793,6 +886,17 @@ namespace AutoRepair
                     string storage = Projector.Storage[cpmID];
                     byteData = Convert.FromBase64String(storage);
                     data = MyAPIGateway.Utilities.SerializeFromBinary<Settings>(byteData);
+
+                    // Storage saved under another entity id means this block was respawned (hangar, paste) or copied
+                    // (printed from a blueprint). A new id never keeps a running job. Boost time stays only if the
+                    // original block is gone; while it still exists, this is a copy and must not duplicate it.
+                    if (data._blockId.HasValue && data._blockId.Value != Projector.EntityId)
+                    {
+                        data._buildTimer = 0;
+                        data._activated = false;
+                        if (MyAPIGateway.Entities.EntityExists(data._blockId.Value))
+                            data._tokenTimer = 0;
+                    }
 
                     data._blockId = Projector.EntityId;
                     return data;
@@ -834,8 +938,7 @@ namespace AutoRepair
         {
             //Unregister any handlers here
             if (Projector == null) return;
-            if (Projector.CubeGrid?.Physics == null) return;
-            Session.Instance.projectorBlocks.Remove(Projector);
+            ConstructionCallbackRegistration(false);
             if (isServer)
             {
                 Projector.IsWorkingChanged -= CheckIsWorking;
@@ -844,11 +947,21 @@ namespace AutoRepair
 
         private void ConstructionInit()
         {
+            // Say so at Activate, before the start delay, instead of ending on Missing_Components.
+            if (!myInventoryHelper.HasContainers(Projector.CubeGrid))
+            {
+                ConstructionReset();
+                results = RepairErrors.No_Containers;
+                return;
+            }
+
             ConstructionReset(false);
             ConstructionCallbackRegistration(true);
             mySettingsAtConstructionTime = new Settings(settings);
 
             results = RepairErrors.None;
+            myFailedBuilds = 0;
+            myFailedRepairs = 0;
 
             if (MGPAdapter.Available)
                 myBlockSource = new BlockSourceMGP(this);
@@ -866,15 +979,19 @@ namespace AutoRepair
 
         private void ConstructionCallbackRegistration( bool attach )
         {
+            // Unsubscribe from the grid we subscribed to: after a split the projector may sit on another grid.
+            if (mySubscribedGrid != null)
+            {
+                mySubscribedGrid.OnGridSplit -= OnGridChanged;
+                mySubscribedGrid.OnGridMerge -= OnGridChanged;
+                mySubscribedGrid = null;
+            }
+
             if (attach)
             {
-                Projector.CubeGrid.OnGridSplit += OnGridChanged;
-                Projector.CubeGrid.OnGridMerge += OnGridChanged;
-            }
-            else
-            {
-                Projector.CubeGrid.OnGridSplit -= OnGridChanged;
-                Projector.CubeGrid.OnGridMerge -= OnGridChanged;
+                mySubscribedGrid = Projector.CubeGrid;
+                mySubscribedGrid.OnGridSplit += OnGridChanged;
+                mySubscribedGrid.OnGridMerge += OnGridChanged;
             }
 
             /* I don't see a reason for these at this time, maybe OnClose?
