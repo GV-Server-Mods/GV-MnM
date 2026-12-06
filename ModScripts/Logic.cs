@@ -92,7 +92,6 @@ namespace AutoRepair
         private float myTimeLeft;
         public float myBuiltRatio;
         public List<IMySlimBlock> myBuiltRatioScratchpad = new List<IMySlimBlock>();
-        public List<IMyCubeGrid> myGridGroupScratchpad = new List<IMyCubeGrid>();
 
         private int mySettingsRequests;
         private bool myGridChanged;
@@ -971,14 +970,11 @@ namespace AutoRepair
             }
         }
 
+        // Parked: under 2 m/s. A station is not required.
         private bool IsStatic()
         {
-            /*
-            if (grid.GridSizeEnum == VRage.Game.MyCubeSize.Small)
-            {
-            */
             MyPhysicsComponentBase physics = Projector.CubeGrid?.Physics;
-            if (physics == null) 
+            if (physics == null)
                 return true;
 
             if (physics.LinearVelocity.LengthSquared() > 4f)
@@ -987,42 +983,6 @@ namespace AutoRepair
                 return false;
             }
             return true;
-                /*
-            }
-            if (!grid.IsStatic)
-            {
-                myGridGroupScratchpad.Clear();
-                MyAPIGateway.GridGroups.GetGroup(Projector.CubeGrid, GridLinkTypeEnum.Physical, myGridGroupScratchpad);
-
-                if (myGridGroupScratchpad.Count > 1)
-                {
-                    foreach(var connectedGrid in myGridGroupScratchpad)
-                    {
-                        if (!connectedGrid.IsStatic) continue;
-                        return true;
-                    }
-                }
-
-                results = RepairErrors.Not_Static;
-                return false;
-            }
-            return true;*/
-
-        }
-
-        public static MyObjectBuilder_CubeBlockDefinition GetOB(MyDefinitionBase item)
-        {
-            MyObjectBuilder_DefinitionBase myObjectBuilder_DefinitionBase = MyDefinitionManagerBase.GetObjectFactory().CreateObjectBuilder<MyObjectBuilder_DefinitionBase>(item);
-            myObjectBuilder_DefinitionBase.Id = item.Id;
-            myObjectBuilder_DefinitionBase.Description = (item.DescriptionEnum.HasValue ? item.DescriptionEnum.Value.ToString() : ((item.DescriptionString != null) ? item.DescriptionString.ToString() : null));
-            myObjectBuilder_DefinitionBase.DisplayName = (item.DisplayNameEnum.HasValue ? item.DisplayNameEnum.Value.ToString() : ((item.DisplayNameString != null) ? item.DisplayNameString.ToString() : null));
-            myObjectBuilder_DefinitionBase.Icons = item.Icons;
-            myObjectBuilder_DefinitionBase.Public = item.Public;
-            myObjectBuilder_DefinitionBase.Enabled = item.Enabled;
-            myObjectBuilder_DefinitionBase.DescriptionArgs = item.DescriptionArgs;
-            myObjectBuilder_DefinitionBase.AvailableInSurvival = item.AvailableInSurvival;
-
-            return myObjectBuilder_DefinitionBase as MyObjectBuilder_CubeBlockDefinition;
         }
 
         private void CustomInfo(IMyTerminalBlock block, StringBuilder builder)
@@ -1181,21 +1141,6 @@ namespace AutoRepair
             if (myFailedBuilds == 0)
                 return $"Stopped: {repaired} could not be repaired";
             return $"Stopped: {built} could not be built, {repaired} could not be repaired";
-        }
-
-        public void GetMissingComponentsCustom(IMySlimBlock block, ref Dictionary<string, int> dict)
-        {
-            if (block == null) return;
-            dict.Clear();
-
-            MyCubeBlockDefinition cubeDef = block.BlockDefinition as MyCubeBlockDefinition;
-            foreach (var item in cubeDef.Components)
-            {
-                if (dict.ContainsKey(item.Definition.Id.SubtypeName))
-                    dict[item.Definition.Id.SubtypeName] += item.Count;
-                else
-                    dict.Add(item.Definition.Id.SubtypeName, item.Count);
-            } 
         }
 
         private Settings LoadSettings()

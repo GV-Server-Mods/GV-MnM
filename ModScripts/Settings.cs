@@ -18,18 +18,10 @@ namespace AutoRepair
         Not_Static,
         Speed_Must_Be_Under_2_m_s,
         Not_Enough_Completed_Blocks,
-        Ready_To_Activate,
         Projector_Needs_Owner,
         Not_Majority_Owner_Of_Grid,
         Building_Needs_MGP,
         No_Containers
-    }
-
-    public enum Mode
-    {
-        Repair,
-        Build,
-        Grind
     }
 
     // The server owns these. The field numbers are what saved blocks hold, so they never change: running jobs and boost time
@@ -47,7 +39,7 @@ namespace AutoRepair
         [ProtoMember(7)] public bool? _allowRepairs = null;
         [ProtoMember(8)] public bool? _allowBuild = null;
         [ProtoMember(9)] public bool? _boostEnabled = null;
-        //[ProtoMember(10)] public Mode? _currentMode = null;
+        // 10 was the old mode setting: never reuse it.
         [ProtoMember(11)] public long? _selectedAssembler = null;
 
         public Settings()

@@ -161,34 +161,6 @@ namespace AutoRepair
             return myInventoryBlocks.Count > 0;
         }
 
-        public void GetGridInventoryItems(IMyCubeGrid aSearchGrid, Dictionary<string, MyFixedPoint> someItems)
-        {
-            CollectInventoryBlocks(aSearchGrid);
-
-            someItems.Clear();
-
-            foreach (var block in myInventoryBlocks)
-            {
-                IMyInventory inventory = block.GetInventory(block.InventoryCount - 1);
-                if (inventory == null)
-                    continue;
-
-                myTempItems.Clear();
-
-                inventory.GetItems(myTempItems);
-                foreach (var item in myTempItems)
-                {
-                    MyDefinitionId def = item.Type;
-
-                    MyFixedPoint amount;
-                    if (!someItems.TryGetValue(def.SubtypeName, out amount))
-                        someItems.Add(def.SubtypeName, item.Amount);
-                    else
-                        someItems[def.SubtypeName] += item.Amount;
-                }
-            }
-        }
-
         private const string ComponentTypeId = "MyObjectBuilder_Component";
 
         // An inventory found earlier can belong to a block destroyed or removed since.
