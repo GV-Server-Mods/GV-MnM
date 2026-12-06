@@ -71,6 +71,8 @@ namespace AutoRepair
         public float WelderSpeed { get; private set; }
         
         private bool myCanConstruct;
+        // Seconds left on the start delay or the current block; below zero, time carried to the next block.
+        private float myTimeLeft;
         public float myBuiltRatio;
         public List<IMySlimBlock> myBuiltRatioScratchpad = new List<IMySlimBlock>();
         public List<IMyCubeGrid> myGridGroupScratchpad = new List<IMyCubeGrid>();
@@ -183,20 +185,20 @@ namespace AutoRepair
                                 myActiveBlock.myBlockToConstruct.myBlock.IsDestroyed)
                             {
                                 myActiveBlock = null;
-                                settings.BuildTimer = 0;
+                                myTimeLeft = 0;
                             }
 
                             if (myActiveBlock != null)
                                 Boost();
 
-                            if (settings.BuildTimer > 0)
-                            {
-                                settings.BuildTimer--;
-                            }
-                            else
+                            // One second passes per pass. A block is done in the pass its time runs out, and what is left of
+                            // that second goes to the next block, so short blocks share a second instead of taking one each.
+                            if (myTimeLeft > 0)
+                                myTimeLeft -= 1f;
+
                             {
                                 int checkedBlocks = 0;
-                                while (checkedBlocks < Session.Instance.config.zeroTimeBlocksPerPass)
+                                while (myTimeLeft <= 0 && checkedBlocks < Session.Instance.config.zeroTimeBlocksPerPass)
                                 {
                                     checkedBlocks++;
                                     // Find Block
@@ -207,13 +209,14 @@ namespace AutoRepair
                                         if (getBlockResult == RepairErrors.None)
                                         {
                                             retryCount = 0;
-                                            settings.BuildTimer = (int)myActiveBlock.myBuildTime;
+                                            myTimeLeft += myActiveBlock.myBuildTime;
                                         }
                                         else
                                         {
+                                            // Nothing to work on: no time is banked while waiting.
+                                            myTimeLeft = 0;
                                             if (++retryCount < 4)
                                             {
-                                                // MyLog.Default.WriteLineAndConsole($"M&M retrying ({retryCount}) {myActiveBlock?.myBlockToConstruct?.myBlock?.BlockDefinition?.DisplayNameText}");
                                                 myActiveBlock = null;
                                                 SetDetailInfo();
                                                 return;
@@ -226,10 +229,9 @@ namespace AutoRepair
                                             break;
                                         }
                                     }
-                                    if (settings.BuildTimer > 0) {
-//                                      MyLog.Default.WriteLineAndConsole($"M&M Breaking due to build wait");
+                                    if (myTimeLeft > 0)
                                         break;
-                                    }
+
                                     if (myActiveBlock != null)
                                     {
                                         bool hasComponents = false;
@@ -278,6 +280,7 @@ namespace AutoRepair
                                     }
                                 }
                             }
+                            SyncBuildTimer();
                         }
                     }
                 }
@@ -360,7 +363,8 @@ namespace AutoRepair
                 if (IsBoosted)
                 {
                     IsBoosted = false;
-                    settings.BuildTimer = (int)(settings.BuildTimer * Session.Instance.config.boostAmount);
+                    if (myTimeLeft > 0)
+                        myTimeLeft *= Session.Instance.config.boostAmount;
                 }
             }
             else if (settings.BoostEnabled)
@@ -371,7 +375,8 @@ namespace AutoRepair
                 if (!IsBoosted)
                 {
                     IsBoosted = true;
-                    settings.BuildTimer = (int)(settings.BuildTimer / Session.Instance.config.boostAmount);
+                    if (myTimeLeft > 0)
+                        myTimeLeft /= Session.Instance.config.boostAmount;
                 }
             }
         }
@@ -681,10 +686,7 @@ namespace AutoRepair
             if (physics == null) 
                 return true;
 
-            var gridVel = (Vector3D)physics.LinearVelocity;
-            double gridSpeed = gridVel.Length();
-
-            if (gridSpeed > 2)
+            if (physics.LinearVelocity.LengthSquared() > 4f)
             {
                 results = RepairErrors.Speed_Must_Be_Under_2_m_s;
                 return false;
@@ -757,7 +759,8 @@ namespace AutoRepair
 
             myActiveBlock = null;
             myBlockSource = null;
-            settings.BuildTimer = 0;
+            myTimeLeft = 0;
+            SyncBuildTimer();
 
             retryCount = 0;
 
@@ -974,7 +977,16 @@ namespace AutoRepair
 
 
             // This is to prevent people from using a timer block to rapidly turn on and off the MnM to build blocks faster.
-            settings.BuildTimer = Logic.ourConstructionDelaySeconds;
+            myTimeLeft = Logic.ourConstructionDelaySeconds;
+            SyncBuildTimer();
+        }
+
+        // The saved and synced timer is whole seconds; the job runs on myTimeLeft.
+        private void SyncBuildTimer()
+        {
+            int seconds = myTimeLeft > 0 ? (int)Math.Ceiling(myTimeLeft) : 0;
+            if (settings.BuildTimer != seconds)
+                settings.BuildTimer = seconds;
         }
 
         private void ConstructionCallbackRegistration( bool attach )

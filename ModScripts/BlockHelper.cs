@@ -159,52 +159,41 @@ namespace AutoRepair
             return false;
         }
 
-        static public int GetBlockBuildTime(MyDefinitionBase aDefinition, float aWelderSpeed, bool isBoosted)
+        // Seconds, with fractions: the job carries them from block to block, so short blocks share a second.
+        static public float GetBlockBuildTime(MyDefinitionBase aDefinition, float aWelderSpeed, bool isBoosted)
         {
             var cubeDef = aDefinition as MyCubeBlockDefinition;
             if (cubeDef == null)
                 return 0;
 
-            double assembleTime = cubeDef.MaxIntegrity / cubeDef.IntegrityPointsPerSec;
+            float assembleTime = cubeDef.MaxIntegrity / cubeDef.IntegrityPointsPerSec;
             assembleTime = (assembleTime / aWelderSpeed) * Session.Instance.config.baseAmount;
 
             if (isBoosted)
                 assembleTime = assembleTime / Session.Instance.config.boostAmount;
 
-            return (int)Math.Ceiling(assembleTime);
+            return assembleTime;
         }
 
-        public int GetBlockBuildTime(MyDefinitionBase aDefinition)
-        {
-            return BlockSourceBase.GetBlockBuildTime(aDefinition, WelderSpeed, IsBoosted);
-        }
-        public int GetBlockBuildTime(IMySlimBlock block, ConstructType type)
+        public float GetBlockBuildTime(IMySlimBlock block, ConstructType type)
         {
              if ( type == ConstructType.Repair)
              {
-                 int time = BlockSourceBase.GetBlockBuildTime(block.BlockDefinition, WelderSpeed, IsBoosted);
+                 float time = BlockSourceBase.GetBlockBuildTime(block.BlockDefinition, WelderSpeed, IsBoosted);
                  float buildRatio = Math.Min(block.BuildLevelRatio, block.DamageRatio);
                  float timeModifier = MathHelper.Clamp(1.0f - buildRatio, 0.0f, 1.0f);
-                 time = Math.Max(0, (int)((float)time *  timeModifier));
-                 return time;
+                 return time * timeModifier;
              }
             return BlockSourceBase.GetBlockBuildTime(block.BlockDefinition, WelderSpeed, IsBoosted);
         }
+
         public int GetBlockBuildTimeTotal()
         {
-            int totalTime = 0;
-            int zeroTimeBlocks = 0;
+            float totalTime = 0;
             foreach (var block in myFoundBlocks)
-            {
-                int time = GetBlockBuildTime(block.myBlock, block.myConstructType);
-                if (time == 0) { zeroTimeBlocks++; } else { totalTime += time; }
-            }
-            return totalTime + Logic.ourConstructionDelaySeconds + (int)Math.Ceiling((float)zeroTimeBlocks / (float)Session.Instance.config.zeroTimeBlocksPerPass);
+                totalTime += GetBlockBuildTime(block.myBlock, block.myConstructType);
 
-            // Optimization here using Projector data, but ugly
-            // Dictionary<MyDefinitionBase, int> remaining = projector.RemainingBlocksPerType;
-            // foreach (var def in remaining.Keys)
-            // .. buildETA += assembleTime * remaining[def];
+            return (int)Math.Ceiling(totalTime) + Logic.ourConstructionDelaySeconds;
         }
 
 
