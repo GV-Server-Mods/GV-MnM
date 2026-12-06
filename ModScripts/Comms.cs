@@ -234,7 +234,7 @@ namespace AutoRepair
             MyAPIGateway.Multiplayer.SendMessageToServer(6200, sendData);
         }
 
-        public static void MessageHandler(byte[] data)
+        public static void MessageHandler(ushort handlerId, byte[] data, ulong senderSteamId, bool fromServer)
         {
             try
             {
@@ -347,10 +347,13 @@ namespace AutoRepair
                     MyFixedPoint amountNeeded = packet.amount;
                     if (amountNeeded <= 0) return;
 
-                    long gridOwner = grid.BigOwners.Count > 0 ? grid.BigOwners[0] : 0;
+                    // Any client can send this packet for any grid id, so the sender decides: never take from a block that is their enemy's.
+                    long sender = MyAPIGateway.Players.TryGetIdentityId(senderSteamId);
+                    if (sender == 0) return;
+
                     List<IMyTerminalBlock> fatBlocks = new List<IMyTerminalBlock>();
                     MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(grid).GetBlocksOfType(fatBlocks,
-                        x => x.HasInventory && x.GetUserRelationToOwner(gridOwner) != MyRelationsBetweenPlayerAndBlock.Enemies);
+                        x => x.HasInventory && x.GetUserRelationToOwner(sender) != MyRelationsBetweenPlayerAndBlock.Enemies);
 
                     foreach (var bk in fatBlocks)
                     {
