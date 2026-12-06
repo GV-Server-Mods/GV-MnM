@@ -77,8 +77,17 @@ namespace AutoRepair
         public List<IMySlimBlock> myBuiltRatioScratchpad = new List<IMySlimBlock>();
         public List<IMyCubeGrid> myGridGroupScratchpad = new List<IMyCubeGrid>();
 
-        private int retryCount = 0;
         private int mySettingsRequests;
+        private bool myGridChanged;
+
+        // Job waiting for components: seconds waited, or -1 when not waiting.
+        private int myWaitSeconds = -1;
+        private const int WaitRecheckSeconds = 5;
+        private string myWaitSummary;
+        private Dictionary<string, int> myWaitComponents = new Dictionary<string, int>();
+        private List<KeyValuePair<string, int>> myWaitSorted = new List<KeyValuePair<string, int>>();
+        private StringBuilder myWaitBuilder = new StringBuilder();
+        private string mySkippedDlcText;
         private IMyCubeGrid mySubscribedGrid;
 
         private bool myHasRunConstructionInit;
@@ -166,139 +175,7 @@ namespace AutoRepair
                     return;
 
                 if (settings.Activated)
-                {
-                    if (!myHasRunConstructionInit)
-                    {
-                        ConstructionInit();
-                    }
-
-                    if (ConstructionSettingsChanged())
-                    {
-                        ConstructionReset();
-                    }
-
-                    if (myCanConstruct)
-                     {
-                        if (myHasCompletedConstruction)
-                        {
-                            ConstructionReset();
-                        }
-                        else
-                        {
-                            // A repair block ground away or destroyed during its timer is dropped at once.
-                            if (myActiveBlock != null && myActiveBlock.IsValid() &&
-                                myActiveBlock.myBlockToConstruct.myConstructType == ConstructType.Repair &&
-                                myActiveBlock.myBlockToConstruct.myBlock.IsDestroyed)
-                            {
-                                myActiveBlock = null;
-                                myTimeLeft = 0;
-                            }
-
-                            if (myActiveBlock != null)
-                                Boost();
-
-                            // One second passes per pass. A block is done in the pass its time runs out, and what is left of
-                            // that second goes to the next block, so short blocks share a second instead of taking one each.
-                            if (myTimeLeft > 0)
-                                myTimeLeft -= 1f;
-
-                            {
-                                int checkedBlocks = 0;
-                                while (myTimeLeft <= 0 && checkedBlocks < Session.Instance.config.zeroTimeBlocksPerPass)
-                                {
-                                    checkedBlocks++;
-                                    // Find Block
-                                    if (myActiveBlock == null)
-                                    {
-                                        myActiveBlock = new ActiveBlock();
-                                        RepairErrors getBlockResult = myBlockSource.GetActiveBlock(myInventoryHelper, myActiveBlock);
-                                        if (getBlockResult == RepairErrors.None)
-                                        {
-                                            retryCount = 0;
-                                            myTimeLeft += myActiveBlock.myBuildTime;
-                                        }
-                                        else
-                                        {
-                                            // Nothing to work on: no time is banked while waiting.
-                                            myTimeLeft = 0;
-                                            myActiveBlock = null;
-
-                                            // Before reporting Completed, reset dents the repair list never held (damage after
-                                            // Activate, dents under the game's own check), a slice per pass.
-                                            if (getBlockResult == RepairErrors.Completed && myBlockSource.IsRepairing &&
-                                                !myBlockSource.SweepDents(DentSweepBlocksPerPass))
-                                            {
-                                                SetDetailInfo();
-                                                return;
-                                            }
-
-                                            if (getBlockResult != RepairErrors.Completed && ++retryCount < 4)
-                                            {
-                                                SetDetailInfo();
-                                                return;
-                                            }
-
-                                            results = getBlockResult;
-                                            LogJobEnd();
-                                            myActiveBlock = null;
-                                            myHasCompletedConstruction = true;
-                                            ConstructionReset();
-                                            break;
-                                        }
-                                    }
-                                    if (myTimeLeft > 0)
-                                        break;
-
-                                    if (myActiveBlock != null)
-                                    {
-                                        // Someone may have welded the block during its timer, so the missing components are counted again.
-                                        // The inventories found at selection are tried first; a full search follows if they no longer hold it all.
-                                        myActiveBlock.UpdateMissingComponents();
-                                        bool hasComponents = myInventoryHelper.DoInventoriesContainMissingComponents(myActiveBlock.myMissingComponents, myActiveBlock.myInventories);
-                                        if (!hasComponents)
-                                        {
-                                            myActiveBlock.UpdateMissingComponents();
-                                            hasComponents = myInventoryHelper.GetInventoriesContainingMissingComponents(Projector.CubeGrid, myActiveBlock.myMissingComponents, myActiveBlock.myInventories);
-                                        }
-
-                                        bool done = false;
-                                        if (!hasComponents)
-                                            myActiveBlock.myBlockToConstruct.myLastFailReason = FailReasonType.MissingComponents;
-                                        else if (myActiveBlock.myBlockToConstruct.myConstructType == ConstructType.Build)
-                                            done = MoveAndBuild(myActiveBlock);
-                                        else
-                                            done = MoveAndRepair(myActiveBlock);
-
-                                        if (done)
-                                        {
-                                            if (myActiveBlock.myBlockToConstruct.myConstructType == ConstructType.Build)
-                                                myBuiltCount++;
-                                            else
-                                                myRepairedCount++;
-                                        }
-                                        else
-                                            myLastProblem = myActiveBlock.myBlockToConstruct.myLastFailReason;
-
-                                        // Components taken during the timer, or the cell was blocked: try this block once more later.
-                                        // A repair block destroyed meanwhile is simply gone, not a failure.
-                                        bool gone = myActiveBlock.myBlockToConstruct.myConstructType == ConstructType.Repair &&
-                                            myActiveBlock.myBlockToConstruct.myBlock.IsDestroyed;
-                                        if (!done && !gone && !myBlockSource.Requeue(myActiveBlock.myBlockToConstruct))
-                                        {
-                                            if (myActiveBlock.myBlockToConstruct.myConstructType == ConstructType.Build)
-                                                myFailedBuilds++;
-                                            else
-                                                myFailedRepairs++;
-                                        }
-
-                                        myActiveBlock = null;
-                                    }
-                                }
-                            }
-                            SyncBuildTimer();
-                        }
-                    }
-                }
+                    RunJobSecond();
 
                 SetDetailInfo();
             }
@@ -369,6 +246,229 @@ namespace AutoRepair
                 error == RepairErrors.Projector_Needs_Owner ||
                 error == RepairErrors.Not_Majority_Owner_Of_Grid ||
                 error == RepairErrors.Building_Needs_MGP;
+        }
+
+        // One second of a running job. Server only.
+        private void RunJobSecond()
+        {
+            if (!myHasRunConstructionInit)
+            {
+                // Check first, then collect: a grid that may not start is never scanned.
+                myCanConstruct = CanConstruct();
+                if (!myCanConstruct)
+                {
+                    ConstructionReset();
+                    return;
+                }
+
+                ConstructionInit();
+                if (!myHasRunConstructionInit)
+                    return;
+            }
+
+            if (ConstructionSettingsChanged() || myHasCompletedConstruction)
+            {
+                ConstructionReset();
+                return;
+            }
+
+            if (!myCanConstruct)
+                return;
+
+            if (myGridChanged)
+                RebuildQueue();
+
+            // A repair block ground away or destroyed during its timer is dropped at once.
+            if (myActiveBlock != null && myActiveBlock.IsValid() &&
+                myActiveBlock.myBlockToConstruct.myConstructType == ConstructType.Repair &&
+                myActiveBlock.myBlockToConstruct.myBlock.IsDestroyed)
+            {
+                myActiveBlock = null;
+                myTimeLeft = 0;
+            }
+
+            if (myActiveBlock != null)
+                Boost();
+
+            // One second passes per pass. A block is done in the pass its time runs out, and what is left of
+            // that second goes to the next block, so short blocks share a second instead of taking one each.
+            if (myTimeLeft > 0)
+                myTimeLeft -= 1f;
+
+            // Waiting for components: count the wait and look again every few seconds, until the configured limit.
+            if (myWaitSeconds >= 0)
+            {
+                myWaitSeconds++;
+                if (myWaitSeconds >= Session.Instance.config.waitForComponents)
+                {
+                    EndJob(RepairErrors.Missing_Components);
+                    return;
+                }
+                if (myWaitSeconds % WaitRecheckSeconds != 0)
+                    return;
+            }
+
+            int checkedBlocks = 0;
+            while (myTimeLeft <= 0 && checkedBlocks < Session.Instance.config.zeroTimeBlocksPerPass)
+            {
+                checkedBlocks++;
+                if (myActiveBlock == null)
+                {
+                    myActiveBlock = new ActiveBlock();
+                    RepairErrors found = myBlockSource.GetActiveBlock(myInventoryHelper, myActiveBlock);
+                    if (found == RepairErrors.None)
+                    {
+                        myWaitSeconds = -1;
+                        myTimeLeft += myActiveBlock.myBuildTime;
+                    }
+                    else
+                    {
+                        // Nothing to work on: no time is banked while waiting.
+                        myTimeLeft = 0;
+                        myActiveBlock = null;
+
+                        if (found == RepairErrors.Completed)
+                        {
+                            // Before reporting Completed, reset dents made after the repair list was made, a slice per pass.
+                            if (myBlockSource.IsRepairing && !myBlockSource.SweepDents(DentSweepBlocksPerPass))
+                                return;
+
+                            EndJob(RepairErrors.Completed);
+                            return;
+                        }
+
+                        // Nothing left can be done now (components short, or blocks hang off one that is): wait.
+                        if (Session.Instance.config.waitForComponents <= 0)
+                        {
+                            EndJob(RepairErrors.Missing_Components);
+                            return;
+                        }
+                        if (myWaitSeconds < 0)
+                            myWaitSeconds = 0;
+                        UpdateWaitSummary();
+                        return;
+                    }
+                }
+
+                if (myTimeLeft > 0)
+                    break;
+
+                FinishActiveBlock();
+            }
+
+            SyncBuildTimer();
+        }
+
+        // Builds or repairs the active block once its timer has run out.
+        private void FinishActiveBlock()
+        {
+            BlockToConstruct target = myActiveBlock.myBlockToConstruct;
+
+            // Someone may have welded the block during its timer, so the missing components are counted again.
+            // The inventories found at selection are tried first; a full search follows if they no longer hold it all.
+            myActiveBlock.UpdateMissingComponents();
+            bool hasComponents = myInventoryHelper.DoInventoriesContainMissingComponents(myActiveBlock.myMissingComponents, myActiveBlock.myInventories);
+            if (!hasComponents)
+            {
+                myActiveBlock.UpdateMissingComponents();
+                hasComponents = myInventoryHelper.GetInventoriesContainingMissingComponents(Projector.CubeGrid, myActiveBlock.myMissingComponents, myActiveBlock.myInventories);
+            }
+
+            bool done = false;
+            if (!hasComponents)
+                target.myLastFailReason = FailReasonType.MissingComponents;
+            else if (target.myConstructType == ConstructType.Build)
+                done = MoveAndBuild(myActiveBlock);
+            else
+                done = MoveAndRepair(myActiveBlock);
+
+            myActiveBlock = null;
+
+            if (done)
+            {
+                if (target.myConstructType == ConstructType.Build)
+                    myBuiltCount++;
+                else
+                    myRepairedCount++;
+                return;
+            }
+
+            myLastProblem = target.myLastFailReason;
+
+            // A repair block destroyed meanwhile is simply gone, not a failure.
+            if (target.myConstructType == ConstructType.Repair && target.myBlock.IsDestroyed)
+                return;
+
+            // Components taken during the timer: back in the queue, and the wait covers them.
+            // Anything else (a blocked cell, a refused build) gets one more try, then the block is dropped.
+            if (target.myLastFailReason == FailReasonType.MissingComponents)
+                myBlockSource.Requeue(target, false);
+            else if (!myBlockSource.Requeue(target, true))
+            {
+                if (target.myConstructType == ConstructType.Build)
+                    myFailedBuilds++;
+                else
+                    myFailedRepairs++;
+            }
+        }
+
+        private void EndJob(RepairErrors result)
+        {
+            results = result;
+            LogJobEnd();
+            ConstructionReset();
+        }
+
+        // A split or merge (a damaged piece breaking off, a ship docking) changes what the job covers: collect again.
+        private void RebuildQueue()
+        {
+            myGridChanged = false;
+            ConstructionCallbackRegistration(true);
+            myActiveBlock = null;
+            myTimeLeft = 0;
+            myWaitSeconds = -1;
+            myBlockSource.CollectBlocks();
+            mySkippedDlcText = myBlockSource.SkippedDlcText;
+        }
+
+        // What the job waits for, shown on the panel: the components the remaining blocks need beyond what cargo holds.
+        private void UpdateWaitSummary()
+        {
+            myWaitComponents.Clear();
+            myBlockSource.GetMissingComponentsAll(myWaitComponents);
+            myInventoryHelper.GetInventoriesContainingMissingComponents(Projector.CubeGrid, myWaitComponents, null);
+
+            if (myWaitComponents.Count == 0)
+            {
+                int blocks = myBlockSource.RemainingBlocks;
+                myWaitSummary = blocks == 1 ? "1 block can't be built yet" : $"{blocks} blocks can't be built yet";
+                return;
+            }
+
+            myWaitSorted.Clear();
+            foreach (var pair in myWaitComponents)
+                myWaitSorted.Add(pair);
+            myWaitSorted.SortNoAlloc((a, b) => b.Value.CompareTo(a.Value));
+
+            myWaitBuilder.Clear();
+            myWaitBuilder.Append("Needs: ");
+            int shown = Math.Min(3, myWaitSorted.Count);
+            for (int i = 0; i < shown; i++)
+            {
+                if (i > 0)
+                    myWaitBuilder.Append(", ");
+                myWaitBuilder.Append(myWaitSorted[i].Value).Append(' ').Append(ComponentName(myWaitSorted[i].Key));
+            }
+            if (myWaitSorted.Count > shown)
+                myWaitBuilder.Append($", {myWaitSorted.Count - shown} more");
+            myWaitSummary = myWaitBuilder.ToString();
+        }
+
+        private static string ComponentName(string subtype)
+        {
+            MyPhysicalItemDefinition def;
+            var id = new MyDefinitionId(typeof(MyObjectBuilder_Component), subtype);
+            return MyDefinitionManager.Static.TryGetPhysicalItemDefinition(id, out def) ? def.DisplayNameText : subtype;
         }
 
         private void Boost()
@@ -546,9 +646,10 @@ namespace AutoRepair
             return false;
         }
 
+        // Raised mid-simulation: the job collects again on its next pass instead of stopping.
         private void OnGridChanged(IMyCubeGrid aMainGrid, IMyCubeGrid aSubGrid)
         {
-            ConstructionReset();
+            myGridChanged = true;
         }
 
         public bool CanConstruct()
@@ -720,7 +821,8 @@ namespace AutoRepair
             myTimeLeft = 0;
             SyncBuildTimer();
 
-            retryCount = 0;
+            myWaitSeconds = -1;
+            myGridChanged = false;
 
             if (doResetActivated)
             {
@@ -769,12 +871,22 @@ namespace AutoRepair
                     myDetailBuilder.AppendLine($"Status: Constructing {remaining}/{myBlockSource.TotalBlocks}");
                     myDetailBuilder.AppendLine($"   ETC: {TimeSpan.FromSeconds(myConstructionCompleteETC)}");
 
-                    if (myActiveBlock != null && myActiveBlock.IsValid())
-                        myDetailBuilder.AppendLine($"Block: {myActiveBlock.myBlockToConstruct.myBlock.BlockDefinition.DisplayNameText}");
+                    if (myWaitSeconds >= 0)
+                    {
+                        int left = Math.Max(0, Session.Instance.config.waitForComponents - myWaitSeconds);
+                        myDetailBuilder.AppendLine($"Waiting for components: {TimeSpan.FromSeconds(left)} left");
+                        if (!string.IsNullOrEmpty(myWaitSummary))
+                            myDetailBuilder.AppendLine($"   {myWaitSummary}");
+                    }
                     else
-                        myDetailBuilder.AppendLine("Searching ...");
+                    {
+                        if (myActiveBlock != null && myActiveBlock.IsValid())
+                            myDetailBuilder.AppendLine($"Block: {myActiveBlock.myBlockToConstruct.myBlock.BlockDefinition.DisplayNameText}");
+                        else
+                            myDetailBuilder.AppendLine("Searching ...");
 
-                    myDetailBuilder.AppendLine($"   ETC: {TimeSpan.FromSeconds(settings.BuildTimer)}");
+                        myDetailBuilder.AppendLine($"   ETC: {TimeSpan.FromSeconds(settings.BuildTimer)}");
+                    }
                 }
                 else if (!settings.Activated && results == RepairErrors.None)
                     myDetailBuilder.AppendLine("Status: Ready To Activate");
@@ -797,9 +909,14 @@ namespace AutoRepair
                 else if (results != RepairErrors.None && results != RepairErrors.Building_Needs_MGP)
                 {
                     myDetailBuilder.AppendLine($"   Job Result:{results}");
+                    if (results == RepairErrors.Missing_Components && !string.IsNullOrEmpty(myWaitSummary))
+                        myDetailBuilder.AppendLine($"   {myWaitSummary}");
                     if (results == RepairErrors.Missing_Components && failed)
                         myDetailBuilder.AppendLine($"   {FailedBlocksText()}");
                 }
+
+                if (!string.IsNullOrEmpty(mySkippedDlcText))
+                    myDetailBuilder.AppendLine($"   {mySkippedDlcText}");
             }
 
             if (!string.IsNullOrEmpty(text))
@@ -933,6 +1050,7 @@ namespace AutoRepair
             myBuiltCount = 0;
             myRepairedCount = 0;
             myLastProblem = FailReasonType.None;
+            myWaitSummary = null;
 
             if (MGPAdapter.Available)
                 myBlockSource = new BlockSourceMGP(this);
@@ -940,6 +1058,7 @@ namespace AutoRepair
                 myBlockSource = new BlockSourceNormal(this);
 
             myBlockSource.CollectBlocks();
+            mySkippedDlcText = myBlockSource.SkippedDlcText;
 
             myHasRunConstructionInit = true;
 

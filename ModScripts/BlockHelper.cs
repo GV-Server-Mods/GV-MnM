@@ -108,7 +108,8 @@ namespace AutoRepair
 
         int GetBlockBuildTimeTotal();
         void GetMissingComponentsAll(Dictionary<string, int> someMissingComponents);
-        bool Requeue(BlockToConstruct aBlock);
+        bool Requeue(BlockToConstruct aBlock, bool countsAsTry);
+        string SkippedDlcText { get; }
 
     }
 
@@ -130,16 +131,59 @@ namespace AutoRepair
 
         protected List<IMyCubeGrid> myCubeGridsScratchpad = new List<IMyCubeGrid>();
 
-        // Puts back a block that failed when its timer ended (components taken, cell blocked), once.
-        // A second failure drops it (returns false), so a block that can never be done doesn't keep the job running.
-        public bool Requeue(BlockToConstruct aBlock)
+        // Puts back a block that failed when its timer ended. A failure that counts (a blocked cell, a refused build) gets one
+        // more try; a second one drops it (returns false), so a block that can never be done doesn't keep the job running.
+        public bool Requeue(BlockToConstruct aBlock, bool countsAsTry)
         {
-            if (aBlock == null || aBlock.myRequeueCount >= 1)
+            if (aBlock == null)
                 return false;
 
-            aBlock.myRequeueCount++;
+            if (countsAsTry)
+            {
+                if (aBlock.myRequeueCount >= 1)
+                    return false;
+                aBlock.myRequeueCount++;
+            }
+
             myFoundBlocks.Enqueue(aBlock);
             return true;
+        }
+
+        // Blocks that need a DLC the projector's owner lacks are set aside before the job starts: the game would refuse them
+        // without a word after their timer. Listed on the panel.
+        public string SkippedDlcText { get; private set; }
+        private List<string> mySkippedDlcNames = new List<string>();
+
+        protected void SetAsideDlcBlocks()
+        {
+            SkippedDlcText = null;
+            // Only the server knows other players' DLCs.
+            if (!MyAPIGateway.Session.IsServer)
+                return;
+
+            ulong ownerSteamId = MyAPIGateway.Players.TryGetSteamId(Projector.OwnerId);
+            if (ownerSteamId == 0 || myFoundBlocks.Count == 0)
+                return;
+
+            mySkippedDlcNames.Clear();
+            int skipped = 0;
+            int count = myFoundBlocks.Count;
+            for (int i = 0; i < count; i++)
+            {
+                BlockToConstruct block = myFoundBlocks.Dequeue();
+                if (block.myConstructType == ConstructType.Build && !MyAPIGateway.DLC.HasDefinitionDLC(block.myBlock.BlockDefinition, ownerSteamId))
+                {
+                    skipped++;
+                    string name = block.myBlock.BlockDefinition.DisplayNameText;
+                    if (mySkippedDlcNames.Count < 3 && !mySkippedDlcNames.Contains(name))
+                        mySkippedDlcNames.Add(name);
+                    continue;
+                }
+                myFoundBlocks.Enqueue(block);
+            }
+
+            if (skipped > 0)
+                SkippedDlcText = $"Skipped {skipped} DLC block{(skipped == 1 ? "" : "s")} the owner lacks: {string.Join(", ", mySkippedDlcNames)}";
         }
 
         protected bool AppendDamagedBlock(IMySlimBlock block)
@@ -314,8 +358,7 @@ namespace AutoRepair
                 CollectBlocksRepair();
             }
 
-//            MyLog.Default.WriteLineAndConsole($"M&M BlockSourceMGP.CollectBlocks Collected {myFoundBlocks.Count}");
-
+            SetAsideDlcBlocks();
             TotalBlocks = myFoundBlocks.Count;
         }
 
@@ -506,9 +549,7 @@ namespace AutoRepair
                 CollectBlocksRepair();
             }
 
-            // Sort?
-//            MyLog.Default.WriteLineAndConsole($"M&M BlockSourceNormal.CollectBlocks Collected {myFoundBlocks.Count}");
-
+            SetAsideDlcBlocks();
             TotalBlocks = myFoundBlocks.Count;
         }
 

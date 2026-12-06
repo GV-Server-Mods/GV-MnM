@@ -22,6 +22,8 @@ namespace AutoRepair
         [ProtoMember(5)] [XmlElement("Built_Percentage")] public float built;
         [ProtoMember(6)] [XmlElement("ContainerTag")] public string containerTag = "[mnm]";
         [ProtoMember(7)] [XmlElement("Zero_Construction_Time_Blocks_Per_Pass")] public int zeroTimeBlocksPerPass = 25;
+        // How long a job with nothing it can do waits for components before it ends with Missing_Components. 0 ends at once.
+        [ProtoMember(8)] [XmlElement("Wait_For_Components_Seconds")] public int waitForComponents = 600;
 
         public Config()
         {
@@ -35,6 +37,7 @@ namespace AutoRepair
             if (boostTime < 0) boostTime = 0;
             if (zeroTimeBlocksPerPass < 1) zeroTimeBlocksPerPass = 1;
             if (zeroTimeBlocksPerPass > 100) zeroTimeBlocksPerPass = 100;
+            if (waitForComponents < 0) waitForComponents = 0;
             if (boostItem == null) boostItem = "";
         }
 
@@ -45,9 +48,20 @@ namespace AutoRepair
             {
                 if (MyAPIGateway.Utilities.FileExistsInWorldStorage("Config.xml", typeof(Config)))
                 {
+                    string text;
                     using (var reader = MyAPIGateway.Utilities.ReadFileInWorldStorage("Config.xml", typeof(Config)))
                     {
-                        config = MyAPIGateway.Utilities.SerializeFromXML<Config>(reader.ReadToEnd()) ?? new Config();
+                        text = reader.ReadToEnd();
+                    }
+                    config = MyAPIGateway.Utilities.SerializeFromXML<Config>(text) ?? new Config();
+
+                    // A file from an older version lacks the newer settings: write it back with them, values kept.
+                    if (!text.Contains("Wait_For_Components_Seconds"))
+                    {
+                        using (var writer = MyAPIGateway.Utilities.WriteFileInWorldStorage("Config.xml", typeof(Config)))
+                        {
+                            writer.Write(MyAPIGateway.Utilities.SerializeToXML<Config>(config));
+                        }
                     }
                 }
                 else
