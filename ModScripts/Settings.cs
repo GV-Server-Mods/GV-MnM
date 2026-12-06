@@ -32,6 +32,9 @@ namespace AutoRepair
         Grind
     }
 
+    // The server owns these. The field numbers are what saved blocks hold, so they never change: running jobs and boost time
+    // survive an update. A terminal field set on the server goes to every player; set on a client, it is a request the server
+    // checks (Logic.ApplyClientChange). The two timers stay on the server and are saved with the world.
     [ProtoContract]
     public class Settings
     {
@@ -70,48 +73,22 @@ namespace AutoRepair
             _selectedAssembler = rhs._selectedAssembler;
         }
 
-        /*public long BlockId
+        private Settings Change()
         {
-            get { return _blockId ?? 0; }
-            set
-            {
-                _blockId = value;
-                Settings settings = new Settings(_blockId ?? 0)
-                {
-                    _blockId = value
-                };
-
-                Comms.SyncSettings(settings);
-            }
-        }*/
-
-        /*public Mode CurrentMode
-        {
-            get { return _currentMode ?? Mode.Repair; }
-            set
-            {
-                _currentMode = value;
-                Settings settings = new Settings(_blockId ?? 0)
-                {
-                    _currentMode = value
-                };
-
-                Comms.SyncSettings(settings);
-            }
-        }*/
+            return new Settings(_blockId ?? 0);
+        }
 
         public long SelectedAssembler
         {
             get { return _selectedAssembler ?? 0; }
             set
             {
+                if (_selectedAssembler == value)
+                    return;
                 _selectedAssembler = value;
-                Settings settings = new Settings(_blockId ?? 0)
-                {
-                    _selectedAssembler = value
-                };
-
-                Comms.SyncSettings(settings);
+                var change = Change();
+                change._selectedAssembler = value;
+                Comms.SyncSettings(change);
             }
         }
 
@@ -120,13 +97,12 @@ namespace AutoRepair
             get { return _boostEnabled ?? false; }
             set
             {
+                if (_boostEnabled == value)
+                    return;
                 _boostEnabled = value;
-                Settings settings = new Settings(_blockId ?? 0)
-                {
-                    _boostEnabled = value
-                };
-
-                Comms.SyncSettings(settings);
+                var change = Change();
+                change._boostEnabled = value;
+                Comms.SyncSettings(change);
             }
         }
 
@@ -135,13 +111,12 @@ namespace AutoRepair
             get { return _allowRepairs ?? false; }
             set
             {
+                if (_allowRepairs == value)
+                    return;
                 _allowRepairs = value;
-                Settings settings = new Settings(_blockId ?? 0)
-                {
-                    _allowRepairs = value
-                };
-
-                Comms.SyncSettings(settings);
+                var change = Change();
+                change._allowRepairs = value;
+                Comms.SyncSettings(change);
             }
         }
 
@@ -150,58 +125,27 @@ namespace AutoRepair
             get { return _allowBuild ?? false; }
             set
             {
+                if (_allowBuild == value)
+                    return;
                 _allowBuild = value;
-                Settings settings = new Settings(_blockId ?? 0)
-                {
-                    _allowBuild = value
-                };
-
-                Comms.SyncSettings(settings);
+                var change = Change();
+                change._allowBuild = value;
+                Comms.SyncSettings(change);
             }
         }
 
+        // A client never sets this itself: Activate asks the server, which checks the grid first.
         public bool Activated
         {
             get { return _activated ?? false; }
             set
             {
+                if (_activated == value)
+                    return;
                 _activated = value;
-                Settings settings = new Settings(_blockId ?? 0)
-                {
-                    _activated = value
-                };
-
-                Comms.SyncSettings(settings);
-            }
-        }
-
-        public int TokenTimer
-        {
-            get { return _tokenTimer ?? 0; }
-            set
-            {
-                _tokenTimer = value;
-                Settings settings = new Settings(_blockId ?? 0)
-                {
-                    _tokenTimer = value
-                };
-
-                Comms.SyncSettings(settings);
-            }
-        }
-
-        public int BuildTimer
-        {
-            get { return _buildTimer ?? 0; }
-            set
-            {
-                _buildTimer = value;
-                Settings settings = new Settings(_blockId ?? 0)
-                {
-                    _buildTimer = value
-                };
-
-                Comms.SyncSettings(settings);
+                var change = Change();
+                change._activated = value;
+                Comms.SyncSettings(change);
             }
         }
 
@@ -210,13 +154,12 @@ namespace AutoRepair
             get { return _enabled ?? false; }
             set
             {
+                if (_enabled == value)
+                    return;
                 _enabled = value;
-                Settings settings = new Settings(_blockId ?? 0)
-                {
-                    _enabled = value
-                };
-
-                Comms.SyncSettings(settings);
+                var change = Change();
+                change._enabled = value;
+                Comms.SyncSettings(change);
             }
         }
 
@@ -225,57 +168,45 @@ namespace AutoRepair
             get { return _tokensToAdd ?? 0; }
             set
             {
+                if (_tokensToAdd == value)
+                    return;
                 _tokensToAdd = value;
-                Settings settings = new Settings(_blockId ?? 0)
-                {
-                    _tokensToAdd = value
-                };
-
-                Comms.SyncSettings(settings);
+                var change = Change();
+                change._tokensToAdd = value;
+                Comms.SyncSettings(change);
             }
         }
 
-        public static void SyncSettings(Settings settings)
+        // Server only, never sent: boost seconds left, and whole seconds left on the current block (for the panel and the save).
+        public int TokenTimer
         {
-            IMyEntity entity;
-            if (!MyAPIGateway.Entities.TryGetEntityById(settings._blockId, out entity)) return;
+            get { return _tokenTimer ?? 0; }
+            set { _tokenTimer = value; }
+        }
 
-            var logic = entity.GameLogic.GetAs<Logic>();
-            if (logic == null) return;
+        public int BuildTimer
+        {
+            get { return _buildTimer ?? 0; }
+            set { _buildTimer = value; }
+        }
 
-            if (settings._enabled.HasValue)
-                logic.settings._enabled = settings._enabled;
-
-            if (settings._buildTimer.HasValue)
-                logic.settings._buildTimer = settings._buildTimer;
-
-            if (settings._tokenTimer.HasValue)
-                logic.settings._tokenTimer = settings._tokenTimer;
-
-            if (settings._activated.HasValue)
-                logic.settings._activated = settings._activated;
-
-            if (settings._tokensToAdd.HasValue)
-                logic.settings._tokensToAdd = settings._tokensToAdd;
-
-            if (settings._allowRepairs.HasValue)
-                logic.settings._allowRepairs = settings._allowRepairs;
-
-            if (settings._allowBuild.HasValue)
-                logic.settings._allowBuild = settings._allowBuild;
-
-            if (settings._boostEnabled.HasValue)
-                logic.settings._boostEnabled = settings._boostEnabled;
-
-            //if (settings._currentMode.HasValue)
-            //logic.settings._currentMode = settings._currentMode;
-
-            if (settings._selectedAssembler.HasValue)
-                logic.settings._selectedAssembler = settings._selectedAssembler;
-
-            if (MyAPIGateway.Session.IsServer)
-                logic.SaveSettings(logic.settings);
-
+        // On a client: applies a change the server sent. Terminal fields only.
+        public void ApplyFromServer(Settings change)
+        {
+            if (change._enabled.HasValue)
+                _enabled = change._enabled;
+            if (change._activated.HasValue)
+                _activated = change._activated;
+            if (change._tokensToAdd.HasValue)
+                _tokensToAdd = change._tokensToAdd;
+            if (change._allowRepairs.HasValue)
+                _allowRepairs = change._allowRepairs;
+            if (change._allowBuild.HasValue)
+                _allowBuild = change._allowBuild;
+            if (change._boostEnabled.HasValue)
+                _boostEnabled = change._boostEnabled;
+            if (change._selectedAssembler.HasValue)
+                _selectedAssembler = change._selectedAssembler;
         }
     }
 }

@@ -18,21 +18,39 @@ using VRageMath;
 using Sandbox.Game.EntityComponents;
 using VRage.Utils;
 using SpaceEngineers.Game.ModAPI;
-
-/*
- * TODO: Use MySync (or messaging) to update the client to "Static / Not Static" state as the client is *unreliable*
-namespace of MySync<, > (VRage.Game.ModAPI.Network.* from VRage.Game.dll)
-     SyncDirection.BothWays, SyncDirection.FromServer, SyncExtensions,
-https://discord.com/channels/125011928711036928/126460115204308993/938979913162170478
-
-Move ActiveBlock to be an interface to an object, not an object itself. It should be owned by the BlockSource.
-*/
+using VRage.Game.ModAPI.Network;
+using VRage.Sync;
 
 namespace AutoRepair
 {
+    // Whether a job may start, worked out on the server and read by every player's Activate button.
+    public enum StartState
+    {
+        Off,
+        Ready,
+        Running,
+        NotReady,
+        Moving,
+        NoOwner,
+        NotMainOwner,
+        NotEnoughBuilt,
+        NeedsMGP
+    }
+
     [MyEntityComponentDescriptor(typeof(MyObjectBuilder_Projector), false, "MnMLarge", "MnMSmall")]
     public class Logic : MyGameLogicComponent
     {
+        // Set by the server only when it changes; reaches players who join or stream the grid in later too. The game makes
+        // it only when this is the block's one game logic, so it can be null.
+        public MySync<int, SyncDirection.FromServer> StartStateSync;
+        public const int MaxBoostItems = 100000;
+
+        // Players with this terminal open, by Steam id, and the frame of their last ping (Session.PingViewedBlock).
+        private Dictionary<ulong, int> myViewers = new Dictionary<ulong, int>();
+        private List<ulong> myViewerScratch = new List<ulong>();
+        private const int ViewerTimeoutFrames = 180;
+        private List<IMyTerminalBlock> myBoostBlocks = new List<IMyTerminalBlock>();
+
         private readonly Guid cpmID = new Guid("801f61c8-140e-4f2e-9a0a-b14889776868");
         public bool isServer;
         public bool isDedicated;
@@ -52,7 +70,7 @@ namespace AutoRepair
             get { return myDetailInfo; }
             set
             {
-                // Players get the text only when it changes; joining players get it with their settings.
+                // Sent only when it changes, and only to players with the terminal open.
                 if (myDetailInfo == value)
                     return;
 
@@ -60,7 +78,7 @@ namespace AutoRepair
                 Projector.RefreshCustomInfo();
                 if (!isDedicated)
                     Session.RefreshControls(Projector);
-                Comms.SyncDetailInfo(myDetailInfo, Projector.EntityId);
+                SendDetailToViewers();
             }
         }
 
@@ -150,8 +168,23 @@ namespace AutoRepair
             else
             {
                 mySettingsRequests++;
-                Comms.RequestSettings(MyAPIGateway.Multiplayer.MyId, Projector.EntityId);
+                Comms.RequestSettings(Projector.EntityId);
+                if (StartStateSync != null)
+                    StartStateSync.ValueChanged += OnStartStateChanged;
             }
+        }
+
+        private void OnStartStateChanged(MySync<int, SyncDirection.FromServer> sync)
+        {
+            Session.RefreshControls(Projector);
+        }
+
+        // Whether this machine's Activate button is enabled. The server checks again when the press arrives.
+        public bool CanActivateHere()
+        {
+            if (StartStateSync != null)
+                return StartStateSync.Value == (int)StartState.Ready;
+            return !isServer || myCanConstruct;
         }
 
         public override void UpdateBeforeSimulation10()
@@ -198,7 +231,7 @@ namespace AutoRepair
                         // Projected MnM blocks have no server copy and never get an answer; stop asking after a few tries.
                         // Opening the terminal asks again (Session.CreateControls).
                         mySettingsRequests++;
-                        Comms.RequestSettings(MyAPIGateway.Multiplayer.MyId, Projector.EntityId);
+                        Comms.RequestSettings(Projector.EntityId);
                     }
                     return;
                 }
@@ -207,7 +240,10 @@ namespace AutoRepair
                     return;
 
                 if (!settings.Enabled || !Projector.IsWorking)
+                {
+                    UpdateStartState();
                     return;
+                }
 
                 myCanConstruct = CanConstruct();
 
@@ -231,6 +267,8 @@ namespace AutoRepair
                         myControlPanelOnOpenUpdate = false;
                     }
                 }
+
+                UpdateStartState();
             }
             catch(Exception ex)
             {
@@ -246,6 +284,211 @@ namespace AutoRepair
                 error == RepairErrors.Projector_Needs_Owner ||
                 error == RepairErrors.Not_Majority_Owner_Of_Grid ||
                 error == RepairErrors.Building_Needs_MGP;
+        }
+
+        // Server: syncs the start state when it changes.
+        private void UpdateStartState()
+        {
+            if (StartStateSync == null || settings == null)
+                return;
+
+            StartState state;
+            if (!settings.Enabled || !Projector.IsWorking)
+                state = StartState.Off;
+            else if (settings.Activated)
+                state = StartState.Running;
+            else if (myCanConstruct)
+                state = StartState.Ready;
+            else
+                state = StartStateFor(results);
+
+            if (StartStateSync.Value != (int)state)
+                StartStateSync.Value = (int)state;
+        }
+
+        private static StartState StartStateFor(RepairErrors error)
+        {
+            switch (error)
+            {
+                case RepairErrors.Speed_Must_Be_Under_2_m_s:
+                case RepairErrors.Not_Static:
+                    return StartState.Moving;
+                case RepairErrors.Projector_Needs_Owner:
+                    return StartState.NoOwner;
+                case RepairErrors.Not_Majority_Owner_Of_Grid:
+                    return StartState.NotMainOwner;
+                case RepairErrors.Not_Enough_Completed_Blocks:
+                    return StartState.NotEnoughBuilt;
+                case RepairErrors.Building_Needs_MGP:
+                    return StartState.NeedsMGP;
+                default:
+                    return StartState.NotReady;
+            }
+        }
+
+        // Server: a change a player made in this terminal. Only terminal fields count, and only from players with access;
+        // anyone else gets the real settings back.
+        public void ApplyClientChange(Settings change, ulong steamId)
+        {
+            if (settings == null || change == null)
+                return;
+
+            long identity = MyAPIGateway.Players.TryGetIdentityId(steamId);
+            if (identity == 0 || !Projector.HasPlayerAccess(identity))
+            {
+                Comms.SendSettings(settings, Projector.EntityId, steamId);
+                return;
+            }
+
+            if (change._enabled.HasValue)
+            {
+                settings.Enabled = change._enabled.Value;
+                if (settings.Enabled)
+                    OnEnabledByPlayer();
+            }
+            if (change._allowRepairs.HasValue)
+                settings.AllowRepairs = change._allowRepairs.Value;
+            if (change._allowBuild.HasValue)
+                settings.AllowBuild = change._allowBuild.Value;
+            if (change._boostEnabled.HasValue)
+                settings.BoostEnabled = change._boostEnabled.Value;
+            if (change._tokensToAdd.HasValue)
+                settings.TokensToAdd = Math.Max(0, Math.Min(change._tokensToAdd.Value, MaxBoostItems));
+            if (change._selectedAssembler.HasValue)
+                settings.SelectedAssembler = change._selectedAssembler.Value;
+            if (change._activated.HasValue)
+            {
+                if (change._activated.Value)
+                    RequestActivate(steamId);
+                else
+                    settings.Activated = false;
+            }
+
+            UpdateStartState();
+        }
+
+        // Server: switching the M&M on clears a finished job's Activate and works out at once whether it may start.
+        public void OnEnabledByPlayer()
+        {
+            settings.Activated = false;
+            if (Projector.IsWorking)
+                myCanConstruct = CanConstruct();
+            UpdateStartState();
+        }
+
+        // Server: Activate pressed. Checked here whatever the player's button showed.
+        public void RequestActivate(ulong steamId)
+        {
+            if (settings == null || settings.Activated || !settings.Enabled || !Projector.IsWorking)
+                return;
+
+            myCanConstruct = CanConstruct();
+            if (!myCanConstruct)
+            {
+                string reason = results == RepairErrors.None ? "the projection is not ready" : results.ToString().Replace('_', ' ');
+                Comms.NotifyPlayer(steamId, $"M&M can't start: {reason}", false);
+                UpdateStartState();
+                SetDetailInfo();
+                return;
+            }
+
+            settings.Activated = true;
+            UpdateStartState();
+        }
+
+        // Server: a player has the terminal open. A new viewer gets the current text at once.
+        public void AddViewer(ulong steamId)
+        {
+            bool isNew = !myViewers.ContainsKey(steamId);
+            myViewers[steamId] = MyAPIGateway.Session.GameplayFrameCounter;
+            myControlPanelOnOpenUpdate = true;
+            if (isNew && myDetailInfo != null)
+                Comms.SendPacked(Comms.PackDetailInfo(myDetailInfo, Projector.EntityId), steamId);
+        }
+
+        private void SendDetailToViewers()
+        {
+            if (myViewers.Count == 0)
+                return;
+
+            int frame = MyAPIGateway.Session.GameplayFrameCounter;
+            myViewerScratch.Clear();
+            foreach (var viewer in myViewers)
+            {
+                if (frame - viewer.Value > ViewerTimeoutFrames)
+                    myViewerScratch.Add(viewer.Key);
+            }
+            foreach (var gone in myViewerScratch)
+                myViewers.Remove(gone);
+            myViewerScratch.Clear();
+
+            if (myViewers.Count == 0)
+                return;
+
+            byte[] data = Comms.PackDetailInfo(myDetailInfo, Projector.EntityId);
+            foreach (var viewer in myViewers)
+                Comms.SendPacked(data, viewer.Key);
+        }
+
+        // Server: spends boost items from the projector's grid, from blocks that are not the buyer's enemy, and adds the time
+        // for what it took. Concurrent purchases each add their own time.
+        public void BuyBoost(ulong steamId, int amount)
+        {
+            if (settings == null || amount <= 0 || amount > MaxBoostItems)
+                return;
+
+            long identity = MyAPIGateway.Players.TryGetIdentityId(steamId);
+            if (identity == 0 || !Projector.HasPlayerAccess(identity))
+                return;
+
+            var session = Session.Instance;
+            MyDefinitionId boostId = session.tokenId;
+
+            myBoostBlocks.Clear();
+            MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(Projector.CubeGrid).GetBlocksOfType(myBoostBlocks,
+                x => x.HasInventory && x.GetUserRelationToOwner(identity) != MyRelationsBetweenPlayerAndBlock.Enemies);
+
+            MyFixedPoint have = 0;
+            foreach (var block in myBoostBlocks)
+            {
+                IMyInventory inv = block.GetInventory();
+                if (inv != null)
+                    have += inv.GetItemAmount(boostId);
+                if (have >= amount)
+                    break;
+            }
+
+            if (have < amount)
+            {
+                myBoostBlocks.Clear();
+                Comms.NotifyPlayer(steamId, $"Need {amount} {session.tokenName} in connected inventories (have {have.ToIntSafe()})", false);
+                return;
+            }
+
+            MyFixedPoint needed = amount;
+            foreach (var block in myBoostBlocks)
+            {
+                IMyInventory inv = block.GetInventory();
+                if (inv == null)
+                    continue;
+
+                MyFixedPoint take = MyFixedPoint.Min(inv.GetItemAmount(boostId), needed);
+                if (take <= 0)
+                    continue;
+
+                inv.RemoveItemsOfType(take, boostId);
+                needed -= take;
+                if (needed <= 0)
+                    break;
+            }
+            myBoostBlocks.Clear();
+
+            int seconds = session.config.boostTime * amount;
+            settings.TokenTimer += seconds;
+            settings.BoostEnabled = true;
+            Comms.NotifyPlayer(steamId, $"Added {TimeSpan.FromSeconds(seconds)} of boost", true);
+            if (settings.Enabled && Projector.IsWorking)
+                SetDetailInfo();
         }
 
         // One second of a running job. Server only.
@@ -417,6 +660,10 @@ namespace AutoRepair
             results = result;
             LogJobEnd();
             ConstructionReset();
+
+            // Activate lights up again at once rather than at the next 100-tick check.
+            myCanConstruct = CanConstruct();
+            UpdateStartState();
         }
 
         // A split or merge (a damaged piece breaking off, a ship docking) changes what the job covers: collect again.
@@ -806,6 +1053,7 @@ namespace AutoRepair
                 settings.Enabled = false;
                 results = RepairErrors.None;
                 SetDetailInfo();
+                UpdateStartState();
             }
         }
 
@@ -864,7 +1112,9 @@ namespace AutoRepair
                 else
                     myDetailBuilder.AppendLine($" Boost OFF | Remaining: {TimeSpan.FromSeconds(settings.TokenTimer)}");
 
-                if (settings.Activated && !myHasCompletedConstruction)
+                if (settings.Activated && myBlockSource == null)
+                    myDetailBuilder.AppendLine("Status: Starting ...");
+                else if (settings.Activated && !myHasCompletedConstruction)
                 {
                     // The block being worked on counts as remaining until it is done.
                     int remaining = myBlockSource.RemainingBlocks + (myActiveBlock != null ? 1 : 0);
@@ -997,26 +1247,29 @@ namespace AutoRepair
             }
         }
 
-        public void SaveSettings(Settings settings)
+        // The game asks this when it saves the block (world save, blueprint, grid copy): the settings go into mod storage then,
+        // not on every change.
+        public override bool IsSerialized()
         {
-            IMyEntity entity = null;
-            MyAPIGateway.Entities.TryGetEntityById(settings._blockId, out entity);
-            if (entity == null) return;
-
-            if (entity.Storage != null)
+            try
             {
-                var newByteData = MyAPIGateway.Utilities.SerializeToBinary(settings);
-                var base64string = Convert.ToBase64String(newByteData);
-                entity.Storage[cpmID] = base64string;
+                if (isServer && settings != null && Projector != null)
+                    SaveSettings();
             }
-            else
+            catch (Exception ex)
             {
-                entity.Storage = new MyModStorageComponent();
-
-                var newByteData = MyAPIGateway.Utilities.SerializeToBinary(settings);
-                var base64string = Convert.ToBase64String(newByteData);
-                entity.Storage[cpmID] = base64string;
+                MyLog.Default.WriteLineAndConsole($"M&M SaveSettings exception: {ex.Message}");
             }
+            return base.IsSerialized();
+        }
+
+        private void SaveSettings()
+        {
+            if (Projector.Storage == null)
+                Projector.Storage = new MyModStorageComponent();
+
+            settings._blockId = Projector.EntityId;
+            Projector.Storage[cpmID] = Convert.ToBase64String(MyAPIGateway.Utilities.SerializeToBinary(settings));
         }
 
         public override void OnRemovedFromScene()
@@ -1027,6 +1280,10 @@ namespace AutoRepair
             if (isServer)
             {
                 Projector.IsWorkingChanged -= CheckIsWorking;
+            }
+            else if (StartStateSync != null)
+            {
+                StartStateSync.ValueChanged -= OnStartStateChanged;
             }
         }
 
@@ -1068,12 +1325,10 @@ namespace AutoRepair
             SyncBuildTimer();
         }
 
-        // The saved and synced timer is whole seconds; the job runs on myTimeLeft.
+        // The saved timer is whole seconds; the job runs on myTimeLeft. Neither leaves the server.
         private void SyncBuildTimer()
         {
-            int seconds = myTimeLeft > 0 ? (int)Math.Ceiling(myTimeLeft) : 0;
-            if (settings.BuildTimer != seconds)
-                settings.BuildTimer = seconds;
+            settings.BuildTimer = myTimeLeft > 0 ? (int)Math.Ceiling(myTimeLeft) : 0;
         }
 
         private void ConstructionCallbackRegistration( bool attach )

@@ -1,27 +1,22 @@
 ﻿using Sandbox.Definitions;
 using Sandbox.Game;
 using Sandbox.Game.Entities;
-using Sandbox.Game.Entities.Character.Components;
 using Sandbox.ModAPI;
 using Sandbox.ModAPI.Interfaces.Terminal;
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Text;
-using System.Threading.Tasks;
 using VRage;
 using VRage.Game;
 using VRage.Game.Components;
-using VRage.Game.Entity;
 using VRage.Game.ModAPI;
 using VRage.ModAPI;
-using VRage.ObjectBuilders;
 using VRage.Utils;
 using VRageMath;
 
 namespace AutoRepair
 {
-    [MySessionComponentDescriptor(MyUpdateOrder.NoUpdate)]
+    [MySessionComponentDescriptor(MyUpdateOrder.BeforeSimulation)]
     public class Session : MySessionComponentBase
     {
         public static Session Instance;
@@ -29,30 +24,28 @@ namespace AutoRepair
         private bool controlsInit;
         private bool controlsCreated;
         public Config config;
-        public static IMyTerminalControlOnOffSwitch refreshtoggle;
         public string token;
         public MyDefinitionId tokenId;
         public string tokenName = "";
+        // The M&M whose terminal this player has open, or null.
         public IMyTerminalBlock current;
-        private HashSet<IMyCubeGrid> gridGroup = new HashSet<IMyCubeGrid>();
         private List<IMyAssembler> assemblerBlocks = new List<IMyAssembler>();
-        private List<IMyTerminalBlock> tokenBlocks = new List<IMyTerminalBlock>();
-        private Dictionary<string, MyFixedPoint> totalInventory = new Dictionary<string, MyFixedPoint>();
-        private long lastPanelBlockId;
-        private int lastPanelFrame = -1000;
+        private List<IMyTerminalControl> ownControls = new List<IMyTerminalControl>();
+        private IMyTerminalControlLabel tokenLabel;
+        private int viewPingTicks;
+        private const int ViewPingFrames = 60;
 
-        // Tells the server a player is viewing this MnM's terminal, so it refreshes the ETC.
-        // The terminal calls getters on every redraw, so this sends at most once per 100 frames per block.
-        private void NotifyControlPanelOpen(IMyTerminalBlock block)
+        // Color Blocks runs on the game thread, a slice of blocks per tick, one press per projector per cooldown.
+        private class ColorJob
         {
-            int frame = MyAPIGateway.Session.GameplayFrameCounter;
-            if (block.EntityId == lastPanelBlockId && frame - lastPanelFrame < 100)
-                return;
-
-            lastPanelBlockId = block.EntityId;
-            lastPanelFrame = frame;
-            Comms.SendControlPanelUpdate(true, block.EntityId);
+            public IMyProjector Projector;
+            public List<IMySlimBlock> Blocks = new List<IMySlimBlock>();
+            public int Next;
         }
+        private List<ColorJob> colorJobs = new List<ColorJob>();
+        private Dictionary<long, int> colorCooldownUntil = new Dictionary<long, int>();
+        private const int ColorBlocksPerTick = 200;
+        private const int ColorCooldownFrames = 600;
 
         public void SetToken(string boostItem)
         {
@@ -72,22 +65,50 @@ namespace AutoRepair
             MyAPIGateway.Multiplayer.RegisterSecureMessageHandler(6200, Comms.MessageHandler);
 
             if (MyAPIGateway.Session.IsServer)
-            {
                 config = Config.LoadConfig();
-                //MyEntities.OnEntityCreate += EntityCreated;
-
-            }  
             else
-                Comms.RequestConfig(MyAPIGateway.Multiplayer.MyId);
+                Comms.RequestConfig();
         }
 
-        private void EntityCreated(MyEntity ent)
+        public override void UpdateBeforeSimulation()
         {
-            IMyTerminalBlock tBlock = ent as IMyTerminalBlock;
-            if (tBlock == null) return;
-            if (!tBlock.HasInventory) return;
+            try
+            {
+                if (colorJobs.Count > 0)
+                    RunColorJobs();
 
+                if (MyAPIGateway.Utilities.IsDedicated || ++viewPingTicks < ViewPingFrames)
+                    return;
 
+                viewPingTicks = 0;
+                PingViewedBlock();
+            }
+            catch (Exception ex)
+            {
+                MyLog.Default.WriteLineAndConsole($"M&M Session update exception: {ex.Message}");
+            }
+        }
+
+        // While this player has an M&M's terminal open, the server sends them its info text and keeps the ETC current.
+        private void PingViewedBlock()
+        {
+            if (current == null)
+                return;
+
+            if (current.Closed || MyAPIGateway.Gui.GetCurrentScreen != MyTerminalPageEnum.ControlPanel)
+            {
+                current = null;
+                return;
+            }
+
+            if (MyAPIGateway.Session.IsServer)
+            {
+                var logic = GetLogic(current);
+                if (logic != null)
+                    logic.myControlPanelOnOpenUpdate = true;
+            }
+            else
+                Comms.SendControlPanelUpdate(current.EntityId);
         }
 
         public void InitControls()
@@ -99,49 +120,59 @@ namespace AutoRepair
             }
         }
 
+        private static Logic GetLogic(IMyTerminalBlock block)
+        {
+            return block?.GameLogic?.GetAs<Logic>();
+        }
+
+        // The settings of an M&M block, or null while they are still on their way to a client.
+        private static Settings GetSettings(IMyTerminalBlock block)
+        {
+            return GetLogic(block)?.settings;
+        }
+
         private void CreateControls(IMyTerminalBlock block, List<IMyTerminalControl> controls)
         {
-            if (block == null || block as IMyProjector == null) return;
-            var logic = block.GameLogic.GetAs<Logic>();
-            if (logic == null) return;
-            if (logic.settings == null)
+            if (!IsProjector(block))
             {
-                Comms.RequestSettings(MyAPIGateway.Multiplayer.MyId, block.EntityId);
+                current = null;
                 return;
             }
 
+            var logic = GetLogic(block);
+            if (logic == null)
+                return;
+
+            // Controls are made once settings and config are both in, so none of them ever runs without them.
+            if (logic.settings == null)
+            {
+                Comms.RequestSettings(block.EntityId);
+                return;
+            }
+            if (config == null)
+            {
+                Comms.RequestConfig();
+                return;
+            }
 
             current = block;
-            GetRefreshToggle();
+            viewPingTicks = 0;
+            PingViewedBlock();
 
-            foreach (var control in controls)
+            if (tokenLabel != null)
             {
-                if (control.Id.Contains("Label"))
-                {
-                    var label = control as IMyTerminalControlLabel;
-                    if (label == null) continue;
-
-                    string info = label.Label.ToString();
-                    if (info.Contains("Spend"))
-                    {
-                        label.Label = MyStringId.GetOrCompute(TokenLabelText());
-                        label.UpdateVisual();
-                        label.RedrawControl();
-                        break;
-                    }
-                }
+                tokenLabel.Label = MyStringId.GetOrCompute(TokenLabelText(block));
+                tokenLabel.UpdateVisual();
             }
 
             if (controlsCreated) return;
-            controlsCreated = true;
 
             // Seperate A
             var sepA = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlSeparator, IMyProjector>("SepARepair");
             sepA.Enabled = Block => true;
             sepA.SupportsMultipleBlocks = false;
             sepA.Visible = Block => IsProjector(Block);
-            MyAPIGateway.TerminalControls.AddControl<IMyProjector>(sepA);
-            controls.Add(sepA);
+            AddControl(sepA, controls);
 
             // M&M Switch
             var repairSwitch = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlOnOffSwitch, IMyProjector>("AutoRepairEnable");
@@ -153,8 +184,7 @@ namespace AutoRepair
             repairSwitch.OffText = MyStringId.GetOrCompute("Off");
             repairSwitch.Getter = Block => IsRepairEnabled(Block);
             repairSwitch.Setter = (Block, Builder) => SetRepairEnabled(Block, Builder);
-            MyAPIGateway.TerminalControls.AddControl<IMyProjector>(repairSwitch);
-            controls.Add(repairSwitch);
+            AddControl(repairSwitch, controls);
 
             // Boost Switch
             var boostSwitch = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlOnOffSwitch, IMyProjector>("BoostSwitch");
@@ -166,8 +196,7 @@ namespace AutoRepair
             boostSwitch.OffText = MyStringId.GetOrCompute("Off");
             boostSwitch.Getter = Block => GetBoostEnabled(Block);
             boostSwitch.Setter = (Block, Builder) => SetBoostEnabled(Block, Builder);
-            MyAPIGateway.TerminalControls.AddControl<IMyProjector>(boostSwitch);
-            controls.Add(boostSwitch);
+            AddControl(boostSwitch, controls);
 
             // Allow Repairs
             var repairs = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlCheckbox, IMyProjector>("AllowRepairs");
@@ -177,8 +206,7 @@ namespace AutoRepair
             repairs.Title = MyStringId.GetOrCompute("Allow Repairs");
             repairs.Getter = Block => GetAllowRepairs(Block);
             repairs.Setter = (Block, Value) => SetAllowRepairs(Block, Value);
-            MyAPIGateway.TerminalControls.AddControl<IMyProjector>(repairs);
-            controls.Add(repairs);
+            AddControl(repairs, controls);
 
             // Allow Building
             var building = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlCheckbox, IMyProjector>("AllowRBuilding");
@@ -188,8 +216,7 @@ namespace AutoRepair
             building.Title = MyStringId.GetOrCompute("Allow Building");
             building.Getter = Block => GetAllowBuilding(Block);
             building.Setter = (Block, Value) => SetAllowBuilding(Block, Value);
-            MyAPIGateway.TerminalControls.AddControl<IMyProjector>(building);
-            controls.Add(building);
+            AddControl(building, controls);
 
             // Tag Warning
             var tagLabel = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlLabel, IMyProjector>("TagLabel");
@@ -197,8 +224,7 @@ namespace AutoRepair
             tagLabel.SupportsMultipleBlocks = false;
             tagLabel.Visible = Block => IsProjectorAndTaggable(Block);
             tagLabel.Label = MyStringId.GetOrCompute($"***Don't Forget To Add Tags\n    To Containers: {config.containerTag}***");
-            MyAPIGateway.TerminalControls.AddControl<IMyProjector>(tagLabel);
-            controls.Add(tagLabel);
+            AddControl(tagLabel, controls);
 
             // Activate
             var activate = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlButton, IMyProjector>("Activate");
@@ -207,17 +233,15 @@ namespace AutoRepair
             activate.Visible = Block => IsProjector(Block);
             activate.Title = MyStringId.GetOrCompute("Activate");
             activate.Action = Block => ActivateAutoRepair(Block);
-            MyAPIGateway.TerminalControls.AddControl<IMyProjector>(activate);
-            controls.Add(activate);
+            AddControl(activate, controls);
 
             // Token Info Label
-            var tokenLabel = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlLabel, IMyProjector>("TokenLabel");
+            tokenLabel = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlLabel, IMyProjector>("TokenLabel");
             tokenLabel.Enabled = Block => true;
             tokenLabel.SupportsMultipleBlocks = false;
             tokenLabel.Visible = Block => IsProjector(Block);
-            tokenLabel.Label = MyStringId.GetOrCompute(TokenLabelText());
-            MyAPIGateway.TerminalControls.AddControl<IMyProjector>(tokenLabel);
-            controls.Add(tokenLabel);
+            tokenLabel.Label = MyStringId.GetOrCompute(TokenLabelText(block));
+            AddControl(tokenLabel, controls);
 
             // Tokens to spend
             var text = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlTextbox, IMyProjector>("Text");
@@ -227,8 +251,7 @@ namespace AutoRepair
             text.Title = MyStringId.GetOrCompute("Amount To Spend On Boost");
             text.Getter = Block => GetText(Block);
             text.Setter = (Block, Builder) => SetText(Block, Builder);
-            MyAPIGateway.TerminalControls.AddControl<IMyProjector>(text);
-            controls.Add(text);
+            AddControl(text, controls);
 
             // Apply Boost Timer
             var boost = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlButton, IMyProjector>("Boost");
@@ -237,8 +260,7 @@ namespace AutoRepair
             boost.Visible = Block => IsProjector(Block);
             boost.Title = MyStringId.GetOrCompute("Add Boost Time");
             boost.Action = Block => AddBoostTime(Block);
-            MyAPIGateway.TerminalControls.AddControl<IMyProjector>(boost);
-            controls.Add(boost);
+            AddControl(boost, controls);
 
             // Assembler List
             var assemblerLists = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlListbox, IMyProjector>("AssemblerList");
@@ -250,18 +272,16 @@ namespace AutoRepair
             assemblerLists.VisibleRowsCount = 10;
             assemblerLists.Multiselect = false;
             assemblerLists.ItemSelected = SetAssembler;
-            MyAPIGateway.TerminalControls.AddControl<IMyProjector>(assemblerLists);
-            controls.Add(assemblerLists);
+            AddControl(assemblerLists, controls);
 
-            // Missing Comps 
+            // Missing Comps
             var missingComps = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlButton, IMyProjector>("MissingComps");
             missingComps.Enabled = Block => CanCheckForMissingComponents(Block);
             missingComps.SupportsMultipleBlocks = false;
             missingComps.Visible = Block => IsProjector(Block);
             missingComps.Title = MyStringId.GetOrCompute("Check Missing Comps");
             missingComps.Action = Block => CheckForMissingComponents(Block);
-            MyAPIGateway.TerminalControls.AddControl<IMyProjector>(missingComps);
-            controls.Add(missingComps);
+            AddControl(missingComps, controls);
 
             // Color Label
             var colorLabel = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlLabel, IMyProjector>("ColorLabel");
@@ -269,8 +289,7 @@ namespace AutoRepair
             colorLabel.SupportsMultipleBlocks = false;
             colorLabel.Visible = Block => IsProjector(Block);
             colorLabel.Label = MyStringId.GetOrCompute($"ReColor Grid To Match Projection");
-            MyAPIGateway.TerminalControls.AddControl<IMyProjector>(colorLabel);
-            controls.Add(colorLabel);
+            AddControl(colorLabel, controls);
 
             // Match Projection Color
             var color = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlButton, IMyProjector>("Color");
@@ -279,20 +298,28 @@ namespace AutoRepair
             color.Visible = Block => IsProjector(Block);
             color.Title = MyStringId.GetOrCompute("Color Blocks");
             color.Action = Block => ColorBlocks(Block);
-            MyAPIGateway.TerminalControls.AddControl<IMyProjector>(color);
-            controls.Add(color);
+            AddControl(color, controls);
+
+            controlsCreated = true;
+        }
+
+        private void AddControl(IMyTerminalControl control, List<IMyTerminalControl> controls)
+        {
+            MyAPIGateway.TerminalControls.AddControl<IMyProjector>(control);
+            controls.Add(control);
+            ownControls.Add(control);
         }
 
         private void GetAssemblerList(IMyTerminalBlock block, List<MyTerminalControlListBoxItem> listItems, List<MyTerminalControlListBoxItem> selectedItems)
         {
-            var logic = block.GameLogic.GetAs<Logic>();
-            if (logic == null) return;
+            var settings = GetSettings(block);
+            if (settings == null) return;
 
             long objectEntityId = 0;
             var dummy = new MyTerminalControlListBoxItem(MyStringId.GetOrCompute("-Select Assembler Below-"), MyStringId.GetOrCompute("-Select Assembler Below-"), objectEntityId);
             listItems.Add(dummy);
 
-            if (logic.settings.SelectedAssembler == 0)
+            if (settings.SelectedAssembler == 0)
             {
                 selectedItems.Add(dummy);
             }
@@ -304,28 +331,29 @@ namespace AutoRepair
             {
                 objectEntityId = bk.EntityId;
                 var toList = new MyTerminalControlListBoxItem(MyStringId.GetOrCompute(bk.CustomName), MyStringId.GetOrCompute(bk.CustomName), objectEntityId);
-                if (logic.settings.SelectedAssembler == bk.EntityId)
+                if (settings.SelectedAssembler == bk.EntityId)
                 {
                     selectedItems.Add(toList);
                 }
 
                 listItems.Add(toList);
             }
+            assemblerBlocks.Clear();
         }
 
         private void SetAssembler(IMyTerminalBlock block, List<MyTerminalControlListBoxItem> listItems)
         {
             if (listItems.Count == 0) return;
-            var logic = block.GameLogic.GetAs<Logic>();
-            if (logic == null) return;
+            var settings = GetSettings(block);
+            if (settings == null) return;
 
-            logic.settings.SelectedAssembler = (long)listItems[0].UserData;
+            settings.SelectedAssembler = (long)listItems[0].UserData;
         }
 
         private void CheckForMissingComponents(IMyTerminalBlock block)
         {
-            var logic = block.GameLogic.GetAs<Logic>();
-            if (logic == null)
+            var logic = GetLogic(block);
+            if (logic == null || logic.settings == null)
                 return;
 
             // TODO: An issue with the current design, when you get missing comps, the block
@@ -394,29 +422,87 @@ namespace AutoRepair
 
         private bool CanCheckForMissingComponents(IMyTerminalBlock block)
         {
-            var logic = block.GameLogic.GetAs<Logic>();
-            if (logic == null)
-                return false;
-
-            return logic.settings.Enabled;
+            var settings = GetSettings(block);
+            return settings != null && settings.Enabled;
         }
 
         private bool IsProjectorAndTaggable(IMyTerminalBlock block)
         {
             if (!IsProjector(block)) return false;
 
-            return !string.IsNullOrEmpty(config.containerTag);
+            return config != null && !string.IsNullOrEmpty(config.containerTag);
         }
 
         private void ColorBlocks(IMyTerminalBlock block)
         {
-            Comms.ColorBlocksToServer(block.EntityId);
+            if (MyAPIGateway.Session.IsServer)
+                StartColorJob(block as IMyProjector, MyAPIGateway.Multiplayer.MyId);
+            else
+                Comms.ColorBlocksToServer(block.EntityId);
+        }
+
+        // Server: queues the projector's grid for recoloring to match its projection.
+        public void StartColorJob(IMyProjector projector, ulong steamId)
+        {
+            if (projector == null || !IsProjector(projector) || projector.ProjectedGrid == null)
+                return;
+
+            long identity = MyAPIGateway.Players.TryGetIdentityId(steamId);
+            if (identity == 0 || !projector.HasPlayerAccess(identity))
+                return;
+
+            int frame = MyAPIGateway.Session.GameplayFrameCounter;
+            int until;
+            if (colorCooldownUntil.TryGetValue(projector.EntityId, out until) && frame < until)
+            {
+                Comms.NotifyPlayer(steamId, $"Color Blocks is busy; try again in {(until - frame) / 60 + 1} s", false);
+                return;
+            }
+            colorCooldownUntil[projector.EntityId] = frame + ColorCooldownFrames;
+
+            var job = new ColorJob() { Projector = projector };
+            projector.ProjectedGrid.GetBlocks(job.Blocks);
+            colorJobs.Add(job);
+        }
+
+        private void RunColorJobs()
+        {
+            int budget = ColorBlocksPerTick;
+            for (int j = colorJobs.Count - 1; j >= 0 && budget > 0; j--)
+            {
+                ColorJob job = colorJobs[j];
+                IMyProjector projector = job.Projector;
+                MyCubeGrid realGrid = projector.CubeGrid as MyCubeGrid;
+                if (projector.Closed || realGrid == null || projector.ProjectedGrid == null)
+                {
+                    colorJobs.RemoveAtFast(j);
+                    continue;
+                }
+
+                while (job.Next < job.Blocks.Count && budget > 0)
+                {
+                    budget--;
+                    IMySlimBlock fakeBlock = job.Blocks[job.Next++];
+                    Vector3D projectedBlockCtr;
+                    fakeBlock.ComputeWorldCenter(out projectedBlockCtr);
+                    IMySlimBlock block = realGrid.GetCubeBlock(realGrid.WorldToGridInteger(projectedBlockCtr));
+                    if (block == null || block.BlockDefinition != fakeBlock.BlockDefinition)
+                        continue;
+                    if (block.ColorMaskHSV == fakeBlock.ColorMaskHSV && block.SkinSubtypeId == fakeBlock.SkinSubtypeId)
+                        continue;
+
+                    realGrid.SkinBlocks(block.Min, block.Max, fakeBlock.ColorMaskHSV, fakeBlock.SkinSubtypeId, false);
+                }
+
+                if (job.Next >= job.Blocks.Count)
+                    colorJobs.RemoveAtFast(j);
+            }
         }
 
         private bool IsValidProjection(IMyTerminalBlock block)
         {
-            IMyProjector projector = block as IMyProjector;            
-            if (projector == null) 
+            IMyProjector projector = block as IMyProjector;
+            if (projector == null)
                 return false;
 
             return projector.IsProjecting;
@@ -424,77 +510,44 @@ namespace AutoRepair
 
         private bool GetAllowRepairs(IMyTerminalBlock block)
         {
-            var logic = block.GameLogic.GetAs<Logic>();
-            if (logic == null) return false;
-
-            return logic.settings.AllowRepairs;
+            var settings = GetSettings(block);
+            return settings != null && settings.AllowRepairs;
         }
 
         private void SetAllowRepairs(IMyTerminalBlock block, bool value)
         {
-            var logic = block.GameLogic.GetAs<Logic>();
-            if (logic == null) return;
+            var settings = GetSettings(block);
+            if (settings == null) return;
 
-            logic.settings.AllowRepairs = value;
+            settings.AllowRepairs = value;
         }
 
         private bool GetAllowBuilding(IMyTerminalBlock block)
         {
-            var logic = block.GameLogic.GetAs<Logic>();
-            if (logic == null) return false;
-
-            return logic.settings.AllowBuild;
+            var settings = GetSettings(block);
+            return settings != null && settings.AllowBuild;
         }
 
         private void SetAllowBuilding(IMyTerminalBlock block, bool value)
         {
-            var logic = block.GameLogic.GetAs<Logic>();
-            if (logic == null) return;
+            var settings = GetSettings(block);
+            if (settings == null) return;
 
-            logic.settings.AllowBuild = value;
+            settings.AllowBuild = value;
         }
 
-        private int GetTokenAmount()
+        private string TokenLabelText(IMyTerminalBlock block)
         {
-            if (current == null) return 0;
-            var logic = current.GameLogic.GetAs<Logic>();
-            if (logic == null) return 0;
-
-            return logic.settings.TokensToAdd;
+            var settings = GetSettings(block);
+            int amount = settings == null ? 0 : settings.TokensToAdd;
+            int boostTime = config == null ? 0 : config.boostTime;
+            return $"Spend {amount} {tokenName}\nfor {TimeSpan.FromSeconds((double)boostTime * amount)} of boost";
         }
 
-        private string TokenLabelText()
-        {
-            int amount = GetTokenAmount();
-            return $"Spend {amount} {tokenName}\nfor {TimeSpan.FromSeconds(config.boostTime * amount)} of boost";
-        }
-
-        // Counts the boost item (exact item id) in the projector's connected inventories, skipping enemy-owned blocks.
-        private MyFixedPoint CountTokens(IMyTerminalBlock projector, MyFixedPoint stopAt)
-        {
-            MyFixedPoint tokens = 0;
-            long owner = projector.OwnerId;
-
-            tokenBlocks.Clear();
-            MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(projector.CubeGrid).GetBlocksOfType(tokenBlocks,
-                x => x.HasInventory && x.GetUserRelationToOwner(owner) != MyRelationsBetweenPlayerAndBlock.Enemies);
-
-            foreach (var bk in tokenBlocks)
-            {
-                IMyInventory inv = bk.GetInventory();
-                if (inv == null) continue;
-
-                tokens += inv.GetItemAmount(tokenId);
-                if (tokens >= stopAt) break;
-            }
-
-            tokenBlocks.Clear();
-            return tokens;
-        }
-
+        // The server takes the items and adds the time; the client only checks an amount was typed.
         private void AddBoostTime(IMyTerminalBlock block)
         {
-            var logic = block.GameLogic.GetAs<Logic>();
+            var logic = GetLogic(block);
             if (logic == null || logic.settings == null) return;
 
             int amount = logic.settings.TokensToAdd;
@@ -504,165 +557,115 @@ namespace AutoRepair
                 return;
             }
 
-            MyFixedPoint have = CountTokens(block, amount);
-            if (have < amount)
-            {
-                Audio.PlayClip("RealHudUnable", $"Need {amount} {tokenName} in connected inventories (have {have.ToIntSafe()})");
-                return;
-            }
-
-            int seconds = config.boostTime * amount;
-            Comms.RemoveCompFromInventory(block.CubeGrid.EntityId, token, amount);
-            logic.settings.TokenTimer += seconds;
-            if (!logic.settings.BoostEnabled)
-                logic.settings.BoostEnabled = true;
-
-            MyAPIGateway.Utilities.ShowNotification($"Added {TimeSpan.FromSeconds(seconds)} of boost", 5000, "Green");
+            if (MyAPIGateway.Session.IsServer)
+                logic.BuyBoost(MyAPIGateway.Multiplayer.MyId, amount);
+            else
+                Comms.BuyBoost(block.EntityId, amount);
         }
 
         private StringBuilder GetText(IMyTerminalBlock block)
         {
-            var logic = block.GameLogic.GetAs<Logic>();
-            if (logic == null) return new StringBuilder();
-
+            var settings = GetSettings(block);
             StringBuilder sb = new StringBuilder();
-            return sb.Append(logic.settings.TokensToAdd);
+            return settings == null ? sb : sb.Append(settings.TokensToAdd);
         }
 
         private void SetText(IMyTerminalBlock block, StringBuilder sb)
         {
-            var logic = block.GameLogic.GetAs<Logic>();
-            if (logic == null) return;
+            var settings = GetSettings(block);
+            if (settings == null) return;
 
             int num = 0;
-            string text = sb.ToString();
-            int.TryParse(text, out num);
-            if (num < 0) num = 0;
-
-            logic.settings.TokensToAdd = num;
+            int.TryParse(sb.ToString(), out num);
+            settings.TokensToAdd = Math.Max(0, Math.Min(num, Logic.MaxBoostItems));
             RefreshControls(block);
         }
 
+        // The server works out whether the job may start (Logic.StartStateSync); the button follows it.
         private bool AllowActivation(IMyTerminalBlock block)
         {
-            var logic = block.GameLogic.GetAs<Logic>();
-            if (logic == null)
+            var logic = GetLogic(block);
+            if (logic == null || logic.settings == null)
                 return false;
 
             if (logic.settings.Activated || !logic.settings.Enabled)
                 return false;
 
-            return logic.CanConstruct();
+            return logic.CanActivateHere();
         }
 
         private void ActivateAutoRepair(IMyTerminalBlock block)
         {
-            var logic = block.GameLogic.GetAs<Logic>();
-            if (logic == null)
+            var logic = GetLogic(block);
+            if (logic == null || logic.settings == null)
                 return;
 
-            logic.settings.Activated = true;
+            if (MyAPIGateway.Session.IsServer)
+                logic.RequestActivate(MyAPIGateway.Multiplayer.MyId);
+            else
+                Comms.SyncSettings(new Settings(block.EntityId) { _activated = true });
         }
 
         private bool IsProjector(IMyTerminalBlock block)
         {
-            if (block as IMyProjector != null)
-            {
-                if (block.BlockDefinition.SubtypeName.Contains(BlockSubtype))
-                {
-                    return true;
-                }
-            }
-
-            return false;
+            return block is IMyProjector && block.BlockDefinition.SubtypeName.Contains(BlockSubtype);
         }
 
         private bool GetBoostEnabled(IMyTerminalBlock block)
         {
-            var logic = block.GameLogic.GetAs<Logic>();
-            if (logic == null) return false;
-
-            return logic.settings.BoostEnabled;
+            var settings = GetSettings(block);
+            return settings != null && settings.BoostEnabled;
         }
 
         private void SetBoostEnabled(IMyTerminalBlock block, bool value)
         {
-            var logic = block.GameLogic.GetAs<Logic>();
-            if (logic == null) return;
+            var settings = GetSettings(block);
+            if (settings == null) return;
 
-            logic.settings.BoostEnabled = value;
+            settings.BoostEnabled = value;
         }
 
         private bool IsRepairEnabled(IMyTerminalBlock block)
         {
-            var logic = block.GameLogic.GetAs<Logic>();
-            if (logic == null) return false;
-
-            if (logic.settings == null) return false;
-
-            NotifyControlPanelOpen(block);
-            return logic.settings.Enabled;
+            var settings = GetSettings(block);
+            return settings != null && settings.Enabled;
         }
 
         private void SetRepairEnabled(IMyTerminalBlock block, bool value)
         {
-            var logic = block.GameLogic.GetAs<Logic>();
-            if (logic == null) return;
+            var logic = GetLogic(block);
+            if (logic == null || logic.settings == null) return;
 
+            // Switching on clears a finished job's Activate. On a client the server does that when the change arrives.
             logic.settings.Enabled = value;
-            if (value)
-                logic.settings.Activated = false;
+            if (value && MyAPIGateway.Session.IsServer)
+                logic.OnEnabledByPlayer();
 
             RefreshControls(block);
         }
 
-        public static void GetRefreshToggle()
-        {
-            return;
-            /*
-            List<IMyTerminalControl> items;
-            MyAPIGateway.TerminalControls.GetControls<IMyTerminalBlock>(out items);
-
-            foreach (var item in items)
-            {
-                if (item.Id == "ShowInToolbarConfig")
-                {
-                    refreshtoggle = (IMyTerminalControlOnOffSwitch)item;
-                    break;
-                }
-            }*/
-        }
-
+        // Redraws the terminal when it shows this block; nothing else changes.
         public static void RefreshControls(IMyTerminalBlock b)
         {
-            /*if (MyAPIGateway.Gui.GetCurrentScreen != MyTerminalPageEnum.ControlPanel) return;
-            if (refreshtoggle != null)
-            {
-                var originalSetting = refreshtoggle.Getter(b);
-                refreshtoggle.Setter(b, !originalSetting);
-                refreshtoggle.Setter(b, originalSetting);
-            }*/
+            var session = Instance;
+            if (session == null || b == null || session.current != b)
+                return;
+            if (MyAPIGateway.Gui.GetCurrentScreen != MyTerminalPageEnum.ControlPanel)
+                return;
 
-            if (MyAPIGateway.Gui.GetCurrentScreen == MyTerminalPageEnum.ControlPanel)
-            {
-                var myCubeBlock = b as MyCubeBlock;
+            b.RefreshCustomInfo();
+            b.SetDetailedInfoDirty();
 
-                if (myCubeBlock.IDModule != null)
-                {
-
-                    var share = myCubeBlock.IDModule.ShareMode;
-                    var owner = myCubeBlock.IDModule.Owner;
-                    myCubeBlock.ChangeOwner(owner, share == MyOwnershipShareModeEnum.None ? MyOwnershipShareModeEnum.All : MyOwnershipShareModeEnum.None);
-                    myCubeBlock.ChangeOwner(owner, share);
-                }
-            }
+            if (session.tokenLabel != null)
+                session.tokenLabel.Label = MyStringId.GetOrCompute(session.TokenLabelText(b));
+            foreach (var control in session.ownControls)
+                control.UpdateVisual();
         }
 
         protected override void UnloadData()
         {
             Instance = null;
             MyAPIGateway.Multiplayer.UnregisterSecureMessageHandler(6200, Comms.MessageHandler);
-            //MyEntities.OnEntityCreate -= EntityCreated;
             if (controlsInit)
                 MyAPIGateway.TerminalControls.CustomControlGetter -= CreateControls;
         }
