@@ -49,6 +49,15 @@ namespace AutoRepair
             myBlockToConstruct = aBlockToConstruct;
             myBuildTime = aBuildTime;
         }
+
+        // One ActiveBlock is reused for every search.
+        public void Reset()
+        {
+            myBlockToConstruct = null;
+            myBuildTime = 0;
+            myMissingComponents.Clear();
+            myInventories.Clear();
+        }
         public void UpdateMissingComponents()
         {
             myMissingComponents.Clear();
@@ -104,10 +113,12 @@ namespace AutoRepair
 
         void CollectBlocks();
         RepairErrors GetActiveBlock(InventoryHelper anInventoryHelper, ActiveBlock anActiveBlock);
+        bool SweepDents(int maxBlocks);
 
         int GetBlockBuildTimeTotal();
         void GetMissingComponentsAll(Dictionary<string, int> someMissingComponents);
-        bool Requeue(BlockToConstruct aBlock);
+        bool Requeue(BlockToConstruct aBlock, bool countsAsTry);
+        string SkippedDlcText { get; }
 
     }
 
@@ -129,16 +140,59 @@ namespace AutoRepair
 
         protected List<IMyCubeGrid> myCubeGridsScratchpad = new List<IMyCubeGrid>();
 
-        // Puts back a block that failed when its timer ended (components taken, cell blocked), once.
-        // A second failure drops it (returns false), so a block that can never be done doesn't keep the job running.
-        public bool Requeue(BlockToConstruct aBlock)
+        // Puts back a block that failed when its timer ended. A failure that counts (a blocked cell, a refused build) gets one
+        // more try; a second one drops it (returns false), so a block that can never be done doesn't keep the job running.
+        public bool Requeue(BlockToConstruct aBlock, bool countsAsTry)
         {
-            if (aBlock == null || aBlock.myRequeueCount >= 1)
+            if (aBlock == null)
                 return false;
 
-            aBlock.myRequeueCount++;
+            if (countsAsTry)
+            {
+                if (aBlock.myRequeueCount >= 1)
+                    return false;
+                aBlock.myRequeueCount++;
+            }
+
             myFoundBlocks.Enqueue(aBlock);
             return true;
+        }
+
+        // Blocks that need a DLC the projector's owner lacks are set aside before the job starts: the game would refuse them
+        // without a word after their timer. Listed on the panel.
+        public string SkippedDlcText { get; private set; }
+        private List<string> mySkippedDlcNames = new List<string>();
+
+        protected void SetAsideDlcBlocks()
+        {
+            SkippedDlcText = null;
+            // Only the server knows other players' DLCs.
+            if (!MyAPIGateway.Session.IsServer)
+                return;
+
+            ulong ownerSteamId = MyAPIGateway.Players.TryGetSteamId(Projector.OwnerId);
+            if (ownerSteamId == 0 || myFoundBlocks.Count == 0)
+                return;
+
+            mySkippedDlcNames.Clear();
+            int skipped = 0;
+            int count = myFoundBlocks.Count;
+            for (int i = 0; i < count; i++)
+            {
+                BlockToConstruct block = myFoundBlocks.Dequeue();
+                if (block.myConstructType == ConstructType.Build && !MyAPIGateway.DLC.HasDefinitionDLC(block.myBlock.BlockDefinition, ownerSteamId))
+                {
+                    skipped++;
+                    string name = block.myBlock.BlockDefinition.DisplayNameText;
+                    if (mySkippedDlcNames.Count < 3 && !mySkippedDlcNames.Contains(name))
+                        mySkippedDlcNames.Add(name);
+                    continue;
+                }
+                myFoundBlocks.Enqueue(block);
+            }
+
+            if (skipped > 0)
+                SkippedDlcText = $"Skipped {skipped} DLC block{(skipped == 1 ? "" : "s")} the owner lacks: {string.Join(", ", mySkippedDlcNames)}";
         }
 
         protected bool AppendDamagedBlock(IMySlimBlock block)
@@ -148,63 +202,42 @@ namespace AutoRepair
 
             return false;
         }
-        protected bool AppendProjectedBlock(IMySlimBlock block)
-        {
-            BuildCheckResult canBuildResult = Projector.CanBuild(block, false);
-            if (canBuildResult == BuildCheckResult.OK || canBuildResult == BuildCheckResult.NotConnected)
-            {
-                myFoundBlocks.Enqueue(new BlockToConstruct(block, ConstructType.Build, null));
-            }
-
-            return false;
-        }
-
-        static public int GetBlockBuildTime(MyDefinitionBase aDefinition, float aWelderSpeed, bool isBoosted)
+        // Seconds, with fractions: the job carries them from block to block, so short blocks share a second.
+        static public float GetBlockBuildTime(MyDefinitionBase aDefinition, float aWelderSpeed, bool isBoosted)
         {
             var cubeDef = aDefinition as MyCubeBlockDefinition;
             if (cubeDef == null)
                 return 0;
 
-            double assembleTime = cubeDef.MaxIntegrity / cubeDef.IntegrityPointsPerSec;
+            float assembleTime = cubeDef.MaxIntegrity / cubeDef.IntegrityPointsPerSec;
             assembleTime = (assembleTime / aWelderSpeed) * Session.Instance.config.baseAmount;
 
             if (isBoosted)
                 assembleTime = assembleTime / Session.Instance.config.boostAmount;
 
-            return (int)Math.Ceiling(assembleTime);
+            return assembleTime;
         }
 
-        public int GetBlockBuildTime(MyDefinitionBase aDefinition)
+        public float GetBlockBuildTime(IMySlimBlock block, ConstructType type)
         {
-            return BlockSourceBase.GetBlockBuildTime(aDefinition, WelderSpeed, IsBoosted);
-        }
-        public int GetBlockBuildTime(IMySlimBlock block, ConstructType type)
-        {
-             if ( type == ConstructType.Repair)
-             {
-                 int time = BlockSourceBase.GetBlockBuildTime(block.BlockDefinition, WelderSpeed, IsBoosted);
-                 float buildRatio = Math.Min(block.BuildLevelRatio, block.DamageRatio);
-                 float timeModifier = MathHelper.Clamp(1.0f - buildRatio, 0.0f, 1.0f);
-                 time = Math.Max(0, (int)((float)time *  timeModifier));
-                 return time;
-             }
+            // A repair takes the share of the full time that the block is missing: built-up integrity less damage. Dents alone
+            // take no time.
+            if (type == ConstructType.Repair)
+            {
+                float time = BlockSourceBase.GetBlockBuildTime(block.BlockDefinition, WelderSpeed, IsBoosted);
+                float integrityRatio = block.MaxIntegrity > 0 ? block.Integrity / block.MaxIntegrity : 1f;
+                return time * MathHelper.Clamp(1.0f - integrityRatio, 0.0f, 1.0f);
+            }
             return BlockSourceBase.GetBlockBuildTime(block.BlockDefinition, WelderSpeed, IsBoosted);
         }
+
         public int GetBlockBuildTimeTotal()
         {
-            int totalTime = 0;
-            int zeroTimeBlocks = 0;
+            float totalTime = 0;
             foreach (var block in myFoundBlocks)
-            {
-                int time = GetBlockBuildTime(block.myBlock, block.myConstructType);
-                if (time == 0) { zeroTimeBlocks++; } else { totalTime += time; }
-            }
-            return totalTime + Logic.ourConstructionDelaySeconds + (int)Math.Ceiling((float)zeroTimeBlocks / (float)Session.Instance.config.zeroTimeBlocksPerPass);
+                totalTime += GetBlockBuildTime(block.myBlock, block.myConstructType);
 
-            // Optimization here using Projector data, but ugly
-            // Dictionary<MyDefinitionBase, int> remaining = projector.RemainingBlocksPerType;
-            // foreach (var def in remaining.Keys)
-            // .. buildETA += assembleTime * remaining[def];
+            return (int)Math.Ceiling(totalTime) + Logic.ourConstructionDelaySeconds;
         }
 
 
@@ -252,6 +285,50 @@ namespace AutoRepair
         public virtual void CollectBlocks()
         {
             myFoundBlocks.Clear();
+            myDentSweep.Clear();
+            myDentSweepIndex = -1;
+        }
+
+        // Dent sweep before a job reports Completed: blocks dented after Activate never joined the repair list. Bones only,
+        // no components. Returns true once every armor block has been looked at.
+        private List<IMySlimBlock> myDentSweep = new List<IMySlimBlock>();
+        private int myDentSweepIndex = -1;
+
+        private bool AppendDeformableBlock(IMySlimBlock block)
+        {
+            var def = block.BlockDefinition as MyCubeBlockDefinition;
+            if (def != null && def.UsesDeformation)
+                myDentSweep.Add(block);
+            return false;
+        }
+
+        public bool SweepDents(int maxBlocks)
+        {
+            if (myDentSweepIndex < 0)
+            {
+                myDentSweep.Clear();
+                myCubeGridsScratchpad.Clear();
+                MyAPIGateway.GridGroups.GetGroup(Projector.CubeGrid, GridLinkTypeEnum.Mechanical, myCubeGridsScratchpad);
+                foreach (var grid in myCubeGridsScratchpad)
+                    grid.GetBlocks(null, AppendDeformableBlock);
+                myDentSweepIndex = 0;
+            }
+
+            int end = Math.Min(myDentSweep.Count, myDentSweepIndex + maxBlocks);
+            for (; myDentSweepIndex < end; myDentSweepIndex++)
+            {
+                IMySlimBlock block = myDentSweep[myDentSweepIndex];
+                if (block.IsDestroyed || block.CubeGrid == null || block.CubeGrid.Closed)
+                    continue;
+                if (block.HasDeformation)
+                    block.FixBones(0, float.MaxValue);
+            }
+
+            if (myDentSweepIndex < myDentSweep.Count)
+                return false;
+
+            myDentSweep.Clear();
+            return true;
         }
 
         public abstract RepairErrors GetActiveBlock(InventoryHelper anInventoryHelper, ActiveBlock anActiveBlock);
@@ -271,7 +348,6 @@ namespace AutoRepair
 
             if (IsBuilding)
             {
-//                MyLog.Default.WriteLineAndConsole($"M&M BlockSourceMGP.CollectBlocks Called A");
                 Logic.MGPAdapter.CollectBlocks(Projector, myFoundBlocks);
             }
 
@@ -280,22 +356,17 @@ namespace AutoRepair
                 CollectBlocksRepair();
             }
 
-//            MyLog.Default.WriteLineAndConsole($"M&M BlockSourceMGP.CollectBlocks Collected {myFoundBlocks.Count}");
-
+            SetAsideDlcBlocks();
             TotalBlocks = myFoundBlocks.Count;
         }
 
         public override RepairErrors GetActiveBlock(InventoryHelper anInventoryHelper, ActiveBlock anActiveBlock)
         {
-            const bool DEBUG = false;
             int maxIterations = myFoundBlocks.Count;
             while (myFoundBlocks.Count > 0 && maxIterations > 0)
             {
                 maxIterations--;
                 BlockToConstruct block = myFoundBlocks.Dequeue();
-
-                if (DEBUG)
-                    MyLog.Default.WriteLineAndConsole($"M&M GetActiveBlock Checking: {block.myConstructType} - {block.myBlock.BlockDefinition.DisplayNameText}");
 
                 switch (block.myConstructType)
                 {
@@ -307,10 +378,6 @@ namespace AutoRepair
                                 block.GetMissingComponents(anActiveBlock.myMissingComponents);
                                 if (anInventoryHelper.GetInventoriesContainingMissingComponents(Projector.CubeGrid, anActiveBlock.myMissingComponents, anActiveBlock.myInventories))
                                 {
-
-                                    if (DEBUG)
-                                        MyLog.Default.WriteLineAndConsole($"M&M Initialized ActiveBlock {block.myBlock.BlockDefinition.DisplayNameText}");
-
                                     anActiveBlock.Initialize(block, GetBlockBuildTime(block.myBlock, block.myConstructType));
                                     return RepairErrors.None;
                                 }
@@ -333,9 +400,6 @@ namespace AutoRepair
                                     var builtBlock = builtGrid.GetCubeBlock(block.myMGPBlockLocation.Value.Position);
                                     if (builtBlock != null)
                                     {
-                                        if (DEBUG)
-                                            MyLog.Default.WriteLineAndConsole($"M&M GetBlock Changed Build Block to Repair {block.myBlock.BlockDefinition.DisplayNameText}");
-
                                         block.myBlock = builtBlock;
                                         block.myConstructType = ConstructType.Repair;
                                         block.myLastFailReason = FailReasonType.ConvertBuildToRepair;
@@ -356,9 +420,6 @@ namespace AutoRepair
                     case ConstructType.Repair:
                         if (Logic.MGPAdapter.ProjectorShouldChangeRepairToBuild(Projector, block))
                         {
-                            if (DEBUG)
-                                MyLog.Default.WriteLineAndConsole($"M&M GetBlock Changed Repair Block to Build {block.myBlock.BlockDefinition.DisplayNameText}");
-
                             block.myConstructType = ConstructType.Build;
                             block.myLastFailReason = FailReasonType.ConvertRepairToBuild;
                         }
@@ -367,36 +428,11 @@ namespace AutoRepair
                             block.GetMissingComponents(anActiveBlock.myMissingComponents);
                             if (anInventoryHelper.GetInventoriesContainingMissingComponents(Projector.CubeGrid, anActiveBlock.myMissingComponents, anActiveBlock.myInventories))
                             {
-                                if (DEBUG)
-                                    MyLog.Default.WriteLineAndConsole($"   Found Block");
-
                                 anActiveBlock.Initialize(block, GetBlockBuildTime(block.myBlock, block.myConstructType));
                                 return RepairErrors.None;
                             }
                             else
                             {
-                                if (DEBUG)
-                                {
-                                    StringBuilder components = new StringBuilder();
-                                    components.AppendLine($"\n   Missing Components:");
-                                    block.GetMissingComponents(anActiveBlock.myMissingComponents);
-                                    foreach (var comp in anActiveBlock.myMissingComponents)
-                                    {
-
-                                        components.AppendLine($"{comp.Value} - {comp.Key}");
-                                    }
-                                    components.AppendLine($"   Inventories:");
-                                    foreach (var inventory in anActiveBlock.myInventories)
-                                    {
-                                        IMyTerminalBlock terminalBlock = inventory.Owner as IMyTerminalBlock;
-                                        if (block != null)
-                                            components.AppendLine($"{terminalBlock.CustomName}");
-                                        else
-                                            components.AppendLine($"?");
-                                    }
-                                    MyLog.Default.WriteLineAndConsole(components.ToString());
-                                }
-
                                 block.myLastFailReason = FailReasonType.MissingComponents;
                             }
                         }
@@ -405,25 +441,6 @@ namespace AutoRepair
 
                         break;
                 }
-            }
-
-            if (DEBUG && myFoundBlocks.Count > 0)
-            {
-                StringBuilder builder = new StringBuilder();
-                builder.AppendLine("M&M GetBlock Failed w/Remaining:");
-                foreach (var block in myFoundBlocks)
-                {
-                    builder.AppendLine($"{block.myConstructType} {block.myBlock.BlockDefinition.DisplayNameText} - {block.myLastFailReason}");
-                }
-                Dictionary<string, MyFixedPoint> items = new Dictionary<string, MyFixedPoint>();
-                anInventoryHelper.GetGridInventoryItems(Projector.CubeGrid, items);
-                builder.AppendLine("M&M Tracked Items:");
-                foreach (var pair in items)
-                {
-                    builder.AppendLine($"{pair.Key} - {pair.Value.ToIntSafe()}");
-                }
-
-                MyLog.Default.WriteLineAndConsole(builder.ToString());
             }
 
             // We looped all the way around. We are out of blocks at this time.
@@ -472,9 +489,7 @@ namespace AutoRepair
                 CollectBlocksRepair();
             }
 
-            // Sort?
-//            MyLog.Default.WriteLineAndConsole($"M&M BlockSourceNormal.CollectBlocks Collected {myFoundBlocks.Count}");
-
+            SetAsideDlcBlocks();
             TotalBlocks = myFoundBlocks.Count;
         }
 
@@ -520,17 +535,6 @@ namespace AutoRepair
                         break;
                 }
             }
-
-            //if (myFoundBlocks.Count > 0)
-            //{
-            //    StringBuilder builder = new StringBuilder();
-            //    builder.AppendLine("M&M GetBlock Failed w/Remaining:");
-            //    foreach (var block in myFoundBlocks)
-            //    {
-            //        builder.AppendLine($"{block.myBlock.BlockDefinition.DisplayNameText}");
-            //    }
-            //    MyLog.Default.WriteLineAndConsole(builder.ToString());
-            //}
 
             // We looped all the way around. We are out of blocks at this time.
             return myFoundBlocks.Count > 0 ? RepairErrors.Missing_Components : RepairErrors.Completed;
@@ -626,7 +630,6 @@ namespace AutoRepair
 
         private static readonly BoundingBoxI UnlimitedBoundingBoxI = new BoundingBoxI(Vector3I.MinValue, Vector3I.MaxValue);
         private const int CollectBlockStateMask = (int)MultigridProjector.Api.BlockState.NotBuildable | (int)MultigridProjector.Api.BlockState.Buildable;
-//        private const int ConstructionBlockStateMask = (int)MultigridProjector.Api.BlockState.Buildable;
 
         public void CollectBlocks(IMyProjector aProjector, Queue<BlockToConstruct> someFoundBlocks )
         {
