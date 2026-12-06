@@ -35,6 +35,11 @@ namespace AutoRepair
         private int viewPingTicks;
         private const int ViewPingFrames = 60;
 
+        // Server: every M&M runs once a second. They are spread over the 60 ticks of a second, so each tick runs a sixtieth.
+        private List<Logic>[] secondBuckets = new List<Logic>[60];
+        private int secondTick;
+        private int nextBucket;
+
         // Color Blocks runs on the game thread, a slice of blocks per tick, one press per projector per cooldown.
         private class ColorJob
         {
@@ -74,6 +79,9 @@ namespace AutoRepair
         {
             try
             {
+                if (MyAPIGateway.Session.IsServer)
+                    RunSecondBucket();
+
                 if (colorJobs.Count > 0)
                     RunColorJobs();
 
@@ -86,6 +94,33 @@ namespace AutoRepair
             catch (Exception ex)
             {
                 MyLog.Default.WriteLineAndConsole($"M&M Session update exception: {ex.Message}");
+            }
+        }
+
+        public void AddMnM(Logic logic)
+        {
+            var bucket = secondBuckets[nextBucket] ?? (secondBuckets[nextBucket] = new List<Logic>());
+            nextBucket = (nextBucket + 1) % secondBuckets.Length;
+            if (!bucket.Contains(logic))
+                bucket.Add(logic);
+        }
+
+        private void RunSecondBucket()
+        {
+            var bucket = secondBuckets[secondTick];
+            secondTick = (secondTick + 1) % secondBuckets.Length;
+            if (bucket == null)
+                return;
+
+            for (int i = bucket.Count - 1; i >= 0; i--)
+            {
+                Logic logic = bucket[i];
+                if (logic.Projector == null || logic.Projector.MarkedForClose || logic.Projector.Closed)
+                {
+                    bucket.RemoveAtFast(i);
+                    continue;
+                }
+                logic.RunSecond();
             }
         }
 

@@ -49,6 +49,15 @@ namespace AutoRepair
             myBlockToConstruct = aBlockToConstruct;
             myBuildTime = aBuildTime;
         }
+
+        // One ActiveBlock is reused for every search.
+        public void Reset()
+        {
+            myBlockToConstruct = null;
+            myBuildTime = 0;
+            myMissingComponents.Clear();
+            myInventories.Clear();
+        }
         public void UpdateMissingComponents()
         {
             myMissingComponents.Clear();
@@ -222,13 +231,14 @@ namespace AutoRepair
 
         public float GetBlockBuildTime(IMySlimBlock block, ConstructType type)
         {
-             if ( type == ConstructType.Repair)
-             {
-                 float time = BlockSourceBase.GetBlockBuildTime(block.BlockDefinition, WelderSpeed, IsBoosted);
-                 float buildRatio = Math.Min(block.BuildLevelRatio, block.DamageRatio);
-                 float timeModifier = MathHelper.Clamp(1.0f - buildRatio, 0.0f, 1.0f);
-                 return time * timeModifier;
-             }
+            // A repair takes the share of the full time that the block is missing: built-up integrity less damage. Dents alone
+            // take no time.
+            if (type == ConstructType.Repair)
+            {
+                float time = BlockSourceBase.GetBlockBuildTime(block.BlockDefinition, WelderSpeed, IsBoosted);
+                float integrityRatio = block.MaxIntegrity > 0 ? block.Integrity / block.MaxIntegrity : 1f;
+                return time * MathHelper.Clamp(1.0f - integrityRatio, 0.0f, 1.0f);
+            }
             return BlockSourceBase.GetBlockBuildTime(block.BlockDefinition, WelderSpeed, IsBoosted);
         }
 

@@ -57,7 +57,6 @@ namespace AutoRepair
         public int gameThreadId;
         public IMyProjector Projector { get; private set; }
         public Settings settings;
-        private int myTicks;
 
         // UI
         private RepairErrors results = RepairErrors.None;
@@ -112,7 +111,9 @@ namespace AutoRepair
         private bool myHasCompletedConstruction;
         private Settings mySettingsAtConstructionTime;
         public IBlockSource myBlockSource;
+        // The block being worked on (myActiveBlockSlot, reused for every search), or null.
         private ActiveBlock myActiveBlock;
+        private ActiveBlock myActiveBlockSlot = new ActiveBlock();
         public InventoryHelper myInventoryHelper = new InventoryHelper();
 
         // MGP - Multi-Grid Projector
@@ -141,7 +142,6 @@ namespace AutoRepair
             base.Init(objectBuilder);
 
             NeedsUpdate |= MyEntityUpdateEnum.BEFORE_NEXT_FRAME;
-            NeedsUpdate |= MyEntityUpdateEnum.EACH_10TH_FRAME;
             NeedsUpdate |= MyEntityUpdateEnum.EACH_100TH_FRAME;
         }
 
@@ -164,6 +164,7 @@ namespace AutoRepair
             {
                 Projector.IsWorkingChanged += CheckIsWorking;
                 settings = LoadSettings();
+                Session.Instance.AddMnM(this);
             }
             else
             {
@@ -187,24 +188,12 @@ namespace AutoRepair
             return !isServer || myCanConstruct;
         }
 
-        public override void UpdateBeforeSimulation10()
+        // Server, once a second, from the session's loop (each M&M on its own tick of the second).
+        public void RunSecond()
         {
             try
             {
-                if (!isServer)
-                    return;
-
-                myTicks += 10;
-
-                if (myTicks % 60 != 0)
-                    return;
-
-                myTicks = 0;
-
-                if (settings == null)
-                    return;
-
-                if (!settings.Enabled || !Projector.IsWorking)
+                if (settings == null || !settings.Enabled || !Projector.IsWorking)
                     return;
 
                 if (settings.Activated)
@@ -214,7 +203,7 @@ namespace AutoRepair
             }
             catch (Exception ex)
             {
-                MyLog.Default.WriteLineAndConsole($"M&M UpdateBeforeSimulation10 Exception: {ex}");
+                MyLog.Default.WriteLineAndConsole($"M&M RunSecond exception: {ex}");
             }
         }
 
@@ -557,10 +546,11 @@ namespace AutoRepair
                 checkedBlocks++;
                 if (myActiveBlock == null)
                 {
-                    myActiveBlock = new ActiveBlock();
-                    RepairErrors found = myBlockSource.GetActiveBlock(myInventoryHelper, myActiveBlock);
+                    myActiveBlockSlot.Reset();
+                    RepairErrors found = myBlockSource.GetActiveBlock(myInventoryHelper, myActiveBlockSlot);
                     if (found == RepairErrors.None)
                     {
+                        myActiveBlock = myActiveBlockSlot;
                         myWaitSeconds = -1;
                         myTimeLeft += myActiveBlock.myBuildTime;
                     }
@@ -568,7 +558,6 @@ namespace AutoRepair
                     {
                         // Nothing to work on: no time is banked while waiting.
                         myTimeLeft = 0;
-                        myActiveBlock = null;
 
                         if (found == RepairErrors.Completed)
                         {
