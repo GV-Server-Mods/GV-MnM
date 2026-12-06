@@ -95,18 +95,57 @@ namespace AutoRepair
             }
         }
 
+        private const string ComponentTypeId = "MyObjectBuilder_Component";
+
+        // An inventory found earlier can belong to a block destroyed or removed since.
+        public static bool IsUsable(IMyInventory inventory)
+        {
+            return inventory != null && inventory.Owner != null && !inventory.Owner.Closed && !inventory.Owner.MarkedForClose;
+        }
+
+        public bool HasItem(List<IMyInventory> someInventories, MyDefinitionId id)
+        {
+            foreach (var inventory in someInventories)
+            {
+                if (IsUsable(inventory) && inventory.GetItemAmount(id) >= 1)
+                    return true;
+            }
+            return false;
+        }
+
+        public bool TakeOne(List<IMyInventory> someInventories, MyDefinitionId id)
+        {
+            foreach (var inventory in someInventories)
+            {
+                if (!IsUsable(inventory) || inventory.GetItemAmount(id) < 1)
+                    continue;
+
+                inventory.RemoveItemsOfType(1, id);
+                return true;
+            }
+            return false;
+        }
+
         public bool DoInventoriesContainMissingComponents(Dictionary<string, int> someMissingComponents, List<IMyInventory> someSourceInventories)
         {
-            if (someMissingComponents.Count == 0) {
+            // Creative builds and repairs without components.
+            if (someMissingComponents.Count == 0 || MyAPIGateway.Session.CreativeMode) {
                 return true;
             }
             foreach (var inventory in someSourceInventories)
             {
+                if (!IsUsable(inventory))
+                    continue;
+
                 // GetItems appends, so clear first or earlier inventories' items get counted again.
                 myTempItems.Clear();
                 inventory.GetItems(myTempItems);
                 foreach (var item in myTempItems)
                 {
+                    // Components only: an ore or ingot with a component's subtype name is not that component.
+                    if (item.Type.TypeId != ComponentTypeId)
+                        continue;
+
                     MyDefinitionId def = item.Type;
 
                     int needed;
@@ -136,7 +175,7 @@ namespace AutoRepair
             if (someSourceInventories != null)
                 someSourceInventories.Clear();
 
-            if (someMissingComponents.Count == 0)
+            if (someMissingComponents.Count == 0 || MyAPIGateway.Session.CreativeMode)
                 return true;
 
             CollectInventoryBlocks(aSearchGrid);
@@ -156,6 +195,9 @@ namespace AutoRepair
                 inventory.GetItems(myTempItems);
                 foreach (var item in myTempItems)
                 {
+                    if (item.Type.TypeId != ComponentTypeId)
+                        continue;
+
                     MyDefinitionId def = item.Type;
 
                     int needed;

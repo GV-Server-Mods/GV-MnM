@@ -104,6 +104,7 @@ namespace AutoRepair
 
         void CollectBlocks();
         RepairErrors GetActiveBlock(InventoryHelper anInventoryHelper, ActiveBlock anActiveBlock);
+        bool SweepDents(int maxBlocks);
 
         int GetBlockBuildTimeTotal();
         void GetMissingComponentsAll(Dictionary<string, int> someMissingComponents);
@@ -241,6 +242,50 @@ namespace AutoRepair
         public virtual void CollectBlocks()
         {
             myFoundBlocks.Clear();
+            myDentSweep.Clear();
+            myDentSweepIndex = -1;
+        }
+
+        // Dent sweep before a job reports Completed: blocks dented after Activate never joined the repair list. Bones only,
+        // no components. Returns true once every armor block has been looked at.
+        private List<IMySlimBlock> myDentSweep = new List<IMySlimBlock>();
+        private int myDentSweepIndex = -1;
+
+        private bool AppendDeformableBlock(IMySlimBlock block)
+        {
+            var def = block.BlockDefinition as MyCubeBlockDefinition;
+            if (def != null && def.UsesDeformation)
+                myDentSweep.Add(block);
+            return false;
+        }
+
+        public bool SweepDents(int maxBlocks)
+        {
+            if (myDentSweepIndex < 0)
+            {
+                myDentSweep.Clear();
+                myCubeGridsScratchpad.Clear();
+                MyAPIGateway.GridGroups.GetGroup(Projector.CubeGrid, GridLinkTypeEnum.Mechanical, myCubeGridsScratchpad);
+                foreach (var grid in myCubeGridsScratchpad)
+                    grid.GetBlocks(null, AppendDeformableBlock);
+                myDentSweepIndex = 0;
+            }
+
+            int end = Math.Min(myDentSweep.Count, myDentSweepIndex + maxBlocks);
+            for (; myDentSweepIndex < end; myDentSweepIndex++)
+            {
+                IMySlimBlock block = myDentSweep[myDentSweepIndex];
+                if (block.IsDestroyed || block.CubeGrid == null || block.CubeGrid.Closed)
+                    continue;
+                if (block.HasDeformation)
+                    block.FixBones(0, float.MaxValue);
+            }
+
+            if (myDentSweepIndex < myDentSweep.Count)
+                return false;
+
+            myDentSweep.Clear();
+            return true;
         }
 
         public abstract RepairErrors GetActiveBlock(InventoryHelper anInventoryHelper, ActiveBlock anActiveBlock);

@@ -92,14 +92,20 @@ namespace AutoRepair
         static private MGPAdapter myMGPAdapter;
         static public MGPAdapter MGPAdapter => myMGPAdapter ?? (myMGPAdapter = new MGPAdapter() );
 
-        // Since the ~2026-11-20 game hotfix the vanilla projector refuses to build for the MnM, so building needs MGP.
-        // Repairs don't. A client can't see the server's MGP, so on a client this follows Allow Building.
-        static public bool BuildPathAvailable => MGPAdapter.Available;
+        // Since the ~2026-11-20 game hotfix the vanilla projector refuses to build for the MnM in survival, so building needs
+        // MGP there; its builder check is for survival only, so creative builds without it. Repairs need neither.
+        // A client can't see the server's MGP, so on a client this follows Allow Building.
+        static public bool BuildPathAvailable => MGPAdapter.Available || MyAPIGateway.Session.CreativeMode;
         public bool BuildEnabled => settings.AllowBuild && (BuildPathAvailable || !isServer);
 
         // Blocks dropped after failing twice in the current job.
         private int myFailedBuilds;
         private int myFailedRepairs;
+        // Kept for the one log line written when a job ends.
+        private int myBuiltCount;
+        private int myRepairedCount;
+        private FailReasonType myLastProblem;
+        private const int DentSweepBlocksPerPass = 500;
 
 
 
@@ -215,14 +221,25 @@ namespace AutoRepair
                                         {
                                             // Nothing to work on: no time is banked while waiting.
                                             myTimeLeft = 0;
-                                            if (++retryCount < 4)
+                                            myActiveBlock = null;
+
+                                            // Before reporting Completed, reset dents the repair list never held (damage after
+                                            // Activate, dents under the game's own check), a slice per pass.
+                                            if (getBlockResult == RepairErrors.Completed && myBlockSource.IsRepairing &&
+                                                !myBlockSource.SweepDents(DentSweepBlocksPerPass))
                                             {
-                                                myActiveBlock = null;
+                                                SetDetailInfo();
+                                                return;
+                                            }
+
+                                            if (getBlockResult != RepairErrors.Completed && ++retryCount < 4)
+                                            {
                                                 SetDetailInfo();
                                                 return;
                                             }
 
                                             results = getBlockResult;
+                                            LogJobEnd();
                                             myActiveBlock = null;
                                             myHasCompletedConstruction = true;
                                             ConstructionReset();
@@ -234,35 +251,33 @@ namespace AutoRepair
 
                                     if (myActiveBlock != null)
                                     {
-                                        bool hasComponents = false;
-                                        if (!myActiveBlock.IsValid())
-                                            throw new Exception(" !myActiveBlock.IsValid() ");
-
-                                        // Note: Someone may have hand welded the block while the build timer was going so we need to update our missing components.
+                                        // Someone may have welded the block during its timer, so the missing components are counted again.
+                                        // The inventories found at selection are tried first; a full search follows if they no longer hold it all.
                                         myActiveBlock.UpdateMissingComponents();
-                                        // Optimization: We try and use the original inventories we found our needed components to avoid a secondary query.
-                                        hasComponents = myInventoryHelper.DoInventoriesContainMissingComponents(myActiveBlock.myMissingComponents, myActiveBlock.myInventories);
+                                        bool hasComponents = myInventoryHelper.DoInventoriesContainMissingComponents(myActiveBlock.myMissingComponents, myActiveBlock.myInventories);
                                         if (!hasComponents)
                                         {
-                                            // Recovery: We didn't have what we needed in our cached inventories and since our inventory checks are destructive,
-                                            // we need to get missing components *again* and do a full search. Might be worth using a scratchpad / copy here.
                                             myActiveBlock.UpdateMissingComponents();
                                             hasComponents = myInventoryHelper.GetInventoriesContainingMissingComponents(Projector.CubeGrid, myActiveBlock.myMissingComponents, myActiveBlock.myInventories);
                                         }
 
                                         bool done = false;
-                                        if (hasComponents)
+                                        if (!hasComponents)
+                                            myActiveBlock.myBlockToConstruct.myLastFailReason = FailReasonType.MissingComponents;
+                                        else if (myActiveBlock.myBlockToConstruct.myConstructType == ConstructType.Build)
+                                            done = MoveAndBuild(myActiveBlock);
+                                        else
+                                            done = MoveAndRepair(myActiveBlock);
+
+                                        if (done)
                                         {
-                                            switch (myActiveBlock.myBlockToConstruct.myConstructType)
-                                            {
-                                                case ConstructType.Build:
-                                                    done = MoveAndBuild(myActiveBlock);
-                                                    break;
-                                                case ConstructType.Repair:
-                                                    done = MoveAndRepair(myActiveBlock);
-                                                    break;
-                                            }
+                                            if (myActiveBlock.myBlockToConstruct.myConstructType == ConstructType.Build)
+                                                myBuiltCount++;
+                                            else
+                                                myRepairedCount++;
                                         }
+                                        else
+                                            myLastProblem = myActiveBlock.myBlockToConstruct.myLastFailReason;
 
                                         // Components taken during the timer, or the cell was blocked: try this block once more later.
                                         // A repair block destroyed meanwhile is simply gone, not a failure.
@@ -382,193 +397,137 @@ namespace AutoRepair
         }
 
 
+        // Builds the projected block the way a hand weld does: the game places it at its first stage with the first component
+        // free, so that component is taken from cargo, then the rest goes into the block's stockpile and it is welded to full.
+        // The game gives the new block the projector owner; it is never stripped or handed to another owner, which keeps the
+        // links Multigrid Projector repairs on hotbars intact. In creative the block is placed whole and needs no components.
         private bool MoveAndBuild(ActiveBlock activeBlock)
         {
-            MyDefinitionBase definitionBase = null;
+            BlockToConstruct target = activeBlock.myBlockToConstruct;
             try
             {
-                IMySlimBlock blockToBuild = activeBlock.myBlockToConstruct.myBlock;
-                definitionBase = blockToBuild.BlockDefinition;
-
-                if (activeBlock.myBlockToConstruct.myConstructType != ConstructType.Build ||
-                    blockToBuild.IsDestroyed ||
-                    !myMGPAdapter.ProjectorCanBuild(Projector, activeBlock) )
+                IMySlimBlock projected = target.myBlock;
+                if (target.myConstructType != ConstructType.Build || projected.IsDestroyed || !MGPAdapter.ProjectorCanBuild(Projector, activeBlock))
                 {
-                    MyLog.Default.WriteLineAndConsole($"M&M MoveAndBuild Can't Build {myActiveBlock.myBlockToConstruct.myBlock.BlockDefinition.DisplayNameText}");
+                    target.myLastFailReason = FailReasonType.Blocked;
                     return false;
                 }
 
-                IMyCubeGrid blockCubeGrid = Projector.CubeGrid;
-                if ( MGPAdapter.Available )
+                IMyCubeGrid builtGrid = Projector.CubeGrid;
+                if (MGPAdapter.Available)
+                    builtGrid = MGPAdapter.MgpAgent.GetBuiltGrid(Projector.EntityId, target.myMGPBlockLocation.Value.GridIndex);
+                if (builtGrid == null)
                 {
-                    blockCubeGrid = MGPAdapter.MgpAgent.GetBuiltGrid(Projector.EntityId, myActiveBlock.myBlockToConstruct.myMGPBlockLocation.Value.GridIndex);
-                }
-                if (blockCubeGrid == null)
-                    return false;
-
-//                MyLog.Default.WriteLineAndConsole($"M&M MoveAndBuild A");
-
-                // NOTE: Because various block limiter plugins can delete blocks via callbacks,
-                // we need to try and re-get our block by position after the build.
-                Vector3D projectedBlockCtr;
-                blockToBuild.ComputeWorldCenter(out projectedBlockCtr);
-                Vector3I blockPos = blockCubeGrid.WorldToGridInteger(projectedBlockCtr);
-
-                // API NOTE: Calls MyProjectorBase.BuildInternal
-                myMGPAdapter.ProjectorBuild( Projector, activeBlock );
-
-//                MyLog.Default.WriteLineAndConsole($"M&M MoveAndBuild B");
-
-                // Removed Projector.UpdateOffsetAndRotation() here: it remapped and reloaded the whole blueprint and
-                // broadcast an offset change after every block. BuildInternal already hides the built block's hologram,
-                // and each client's projector refreshes when the new block is added to its grid.
-
-                // NOTE: Reacquire the block by position.
-                blockToBuild = blockCubeGrid.GetCubeBlock(blockPos);
-
-                if (blockToBuild == null )
-                {
-                    MyLog.Default.WriteLineAndConsole($"M&M MoveAndBuild Failed Reaquire {myActiveBlock.myBlockToConstruct.myBlock.BlockDefinition.DisplayNameText}");
+                    target.myLastFailReason = FailReasonType.Blocked;
                     return false;
                 }
 
-//                MyLog.Default.WriteLineAndConsole($"M&M MoveAndBuild C");
-
-                // NOTE: Projector.Build allegedly fully builds the block without materials.
-                // This code is to allow us to consume materials by unrepairing it and rerepairing it.
-                blockToBuild.DecreaseMountLevel(blockToBuild.Integrity, null);
-//                MyLog.Default.WriteLineAndConsole($"M&M MoveAndBuild D");
-                blockToBuild.ClearConstructionStockpile(null);
-//                MyLog.Default.WriteLineAndConsole($"M&M MoveAndBuild E");
-                foreach (var inventory in activeBlock.myInventories)
+                bool creative = MyAPIGateway.Session.CreativeMode;
+                var cubeDef = projected.BlockDefinition as MyCubeBlockDefinition;
+                if (cubeDef == null || cubeDef.Components == null || cubeDef.Components.Length == 0)
                 {
-                    if (inventory == null)
-                        continue;
-
-                    blockToBuild.MoveItemsToConstructionStockpile(inventory);
+                    target.myLastFailReason = FailReasonType.Blocked;
+                    return false;
                 }
-                // ================================================
-                // = WARNING FROM THIS POINT ON, ITEM LOSS OCCURS =
-                // ================================================\
-//                MyLog.Default.WriteLineAndConsole($"M&M MoveAndBuild F");
-                // Verify Block Materials
-                // OPTIONAL? Does this ever fail?
+                MyDefinitionId firstComponent = cubeDef.Components[0].Definition.Id;
+                if (!creative && !myInventoryHelper.HasItem(activeBlock.myInventories, firstComponent))
                 {
-                    // REFACTOR? This is ugly, but I want to reuse that collection
-                    activeBlock.myMissingComponents.Clear();
-                    blockToBuild.GetMissingComponents(activeBlock.myMissingComponents);
+                    target.myLastFailReason = FailReasonType.MissingComponents;
+                    return false;
+                }
 
-                    if (activeBlock.myMissingComponents.Count != 0)
+                // Block limiter plugins can remove a block as it is placed, so the block is found again by position.
+                Vector3D projectedCenter;
+                projected.ComputeWorldCenter(out projectedCenter);
+                Vector3I blockPos = builtGrid.WorldToGridInteger(projectedCenter);
+
+                // Calls MyProjectorBase.BuildInternal.
+                MGPAdapter.ProjectorBuild(Projector, activeBlock);
+
+                IMySlimBlock built = builtGrid.GetCubeBlock(blockPos);
+                if (built == null || built.BlockDefinition.Id != cubeDef.Id)
+                {
+                    // The game refused it (DLC, PCU or block limit) or a limiter removed it.
+                    target.myLastFailReason = FailReasonType.Blocked;
+                    return false;
+                }
+
+                if (!creative)
+                {
+                    myInventoryHelper.TakeOne(activeBlock.myInventories, firstComponent);
+                    foreach (var inventory in activeBlock.myInventories)
                     {
-                        StringBuilder builder = new StringBuilder();
-                        builder.AppendLine($"M&M Failed to retrieve all components:\nBlock: {activeBlock.myBlockToConstruct.myBlock.BlockDefinition.DisplayNameText}");
-                        foreach( var component in activeBlock.myMissingComponents )
-                        {
-                            builder.AppendLine($"{component.Key} = {component.Value}");
-                        }
-                        throw new Exception(builder.ToString());
-                    }
-                }
-//                MyLog.Default.WriteLineAndConsole($"M&M MoveAndBuild G");
-
-                // QUERY: I'm guessing that this is for animated blocks that have mechanical subgrids?
-                MyCubeBlock cubeBlock = blockToBuild.FatBlock as MyCubeBlock;
-                if (cubeBlock != null)
-                {
-                    if (!cubeBlock.CanContinueBuild())
-                    {
-                        throw new Exception($"Failed MyCubeBlock.CanContinueBuild:\nBlock: {activeBlock.myBlockToConstruct.myBlock.BlockDefinition.DisplayNameText}");
+                        if (InventoryHelper.IsUsable(inventory))
+                            built.MoveItemsToConstructionStockpile(inventory);
                     }
                 }
 
-                blockToBuild.IncreaseMountLevel(blockToBuild.MaxIntegrity - blockToBuild.Integrity, Projector.OwnerId);
+                MyCubeBlock cubeBlock = built.FatBlock as MyCubeBlock;
+                if (cubeBlock == null || cubeBlock.CanContinueBuild())
+                    built.IncreaseMountLevel(built.MaxIntegrity - built.Integrity, Projector.OwnerId);
 
-//                MyLog.Default.WriteLineAndConsole($"M&M MoveAndBuild H");
+                // A block built into a dented gap shares its neighbours' bones; reset them all.
+                built.FixBones(0, float.MaxValue);
 
-                if (cubeBlock != null)
+                if (!built.IsFullIntegrity)
                 {
-                    var owner = Projector.CubeGrid.BigOwners[0] != 0 ? Projector.CubeGrid.BigOwners[0] : Projector.OwnerId;
-                    cubeBlock.ChangeBlockOwnerRequest(0, MyOwnershipShareModeEnum.Faction);
-                    cubeBlock.ChangeBlockOwnerRequest(owner, MyOwnershipShareModeEnum.Faction);
+                    // Placed but short of components: it stays as a construction site and comes back as a repair.
+                    target.myLastFailReason = FailReasonType.MissingComponents;
+                    return false;
                 }
 
                 return true;
             }
             catch (Exception ex)
             {
-                string blockName = definitionBase != null ? definitionBase.DisplayNameText : "null";
-                MyLog.Default.WriteLineAndConsole($"M&M MoveAndBuild Exception: Block: {blockName} {ex}");
+                MyLog.Default.WriteLineAndConsole($"M&M MoveAndBuild exception on {target.myBlock?.BlockDefinition?.DisplayNameText}: {ex}");
             }
+            target.myLastFailReason = FailReasonType.Blocked;
             return false;
         }
+
+        // Repairs from the block's own stockpile topped up from cargo, and resets its dents however deep. In creative the
+        // game welds without components.
         private bool MoveAndRepair(ActiveBlock activeBlock)
         {
-            MyDefinitionBase definitionBase = null;
+            BlockToConstruct target = activeBlock.myBlockToConstruct;
             try
             {
-//                MyLog.Default.WriteLineAndConsole($"M&M MoveAndRepair A");
-                IMySlimBlock blockToBuild = activeBlock.myBlockToConstruct.myBlock;
-                definitionBase = blockToBuild.BlockDefinition;
-
-                if (activeBlock.myBlockToConstruct.myConstructType != ConstructType.Repair ||
-                    blockToBuild.IsDestroyed)
+                IMySlimBlock block = target.myBlock;
+                if (target.myConstructType != ConstructType.Repair || block.IsDestroyed)
                 {
+                    target.myLastFailReason = FailReasonType.Blocked;
                     return false;
                 }
 
-//                MyLog.Default.WriteLineAndConsole($"M&M MoveAndRepair B");
+                block.FixBones(0, float.MaxValue);
 
-                if (blockToBuild.HasDeformation)
-                    blockToBuild.FixBones(0, 10);
-
-//                MyLog.Default.WriteLineAndConsole($"M&M MoveAndRepair C");
-
-                foreach (var inventory in activeBlock.myInventories)
+                if (!MyAPIGateway.Session.CreativeMode)
                 {
-                    if (inventory == null)
-                        continue;
-                    blockToBuild.MoveItemsToConstructionStockpile(inventory);
-                }
-
-//                MyLog.Default.WriteLineAndConsole($"M&M MoveAndRepair D");
-
-                // REFACTOR? This is ugly, but I want to reuse that collection
-                activeBlock.myMissingComponents.Clear();
-                blockToBuild.GetMissingComponents(activeBlock.myMissingComponents);
-
-                if (activeBlock.myMissingComponents.Count != 0)
-                {
-                    StringBuilder builder = new StringBuilder();
-                    builder.AppendLine($"M&M MoveAndRepair Failed To Move Components:\nBlock: {activeBlock.myBlockToConstruct.myBlock.BlockDefinition.DisplayNameText}");
-                    foreach (var component in activeBlock.myMissingComponents)
+                    foreach (var inventory in activeBlock.myInventories)
                     {
-                        builder.AppendLine($"{component.Key} = {component.Value}");
+                        if (InventoryHelper.IsUsable(inventory))
+                            block.MoveItemsToConstructionStockpile(inventory);
                     }
-                    MyLog.Default.WriteLineAndConsole(builder.ToString());
 
-                    return false;
-                }
-
-//                MyLog.Default.WriteLineAndConsole($"M&M MoveAndRepair E");
-
-                // QUERY: I'm guessing that this is for animated blocks that have mechanical subgrids?
-                MyCubeBlock cubeBlock = blockToBuild.FatBlock as MyCubeBlock;
-                if (cubeBlock != null)
-                {
-                    if (!cubeBlock.CanContinueBuild())
+                    activeBlock.myMissingComponents.Clear();
+                    block.GetMissingComponents(activeBlock.myMissingComponents);
+                    if (activeBlock.myMissingComponents.Count != 0)
                     {
-                        MyLog.Default.WriteLineAndConsole($"M&M MoveAndRepair Failed MyCubeBlock.CanContinueBuild\nBlock: {activeBlock.myBlockToConstruct.myBlock.BlockDefinition.DisplayNameText}");
+                        target.myLastFailReason = FailReasonType.MissingComponents;
                         return false;
                     }
                 }
 
-//                MyLog.Default.WriteLineAndConsole($"M&M MoveAndRepair F");
+                MyCubeBlock cubeBlock = block.FatBlock as MyCubeBlock;
+                if (cubeBlock != null && !cubeBlock.CanContinueBuild())
+                {
+                    target.myLastFailReason = FailReasonType.Blocked;
+                    return false;
+                }
 
-                blockToBuild.IncreaseMountLevel(blockToBuild.MaxIntegrity - blockToBuild.Integrity, Projector.OwnerId);
-                blockToBuild.UpdateVisual();
-
-
-//                MyLog.Default.WriteLineAndConsole($"M&M MoveAndRepair G");
+                block.IncreaseMountLevel(block.MaxIntegrity - block.Integrity, Projector.OwnerId);
+                block.UpdateVisual();
 
                 // Repair keeps a block's owner and share mode, as hand welding does. Only blocks with no owner get one.
                 if (cubeBlock != null && cubeBlock.OwnerId == 0)
@@ -578,13 +537,12 @@ namespace AutoRepair
                 }
 
                 return true;
-
             }
             catch (Exception ex)
             {
-                string blockName = definitionBase != null ? definitionBase.DisplayNameText : "null";
-                MyLog.Default.WriteLineAndConsole($"M&M MoveAndRepair Exception: Block: {blockName} {ex}");
+                MyLog.Default.WriteLineAndConsole($"M&M MoveAndRepair exception on {target.myBlock?.BlockDefinition?.DisplayNameText}: {ex}");
             }
+            target.myLastFailReason = FailReasonType.Blocked;
             return false;
         }
 
@@ -850,6 +808,13 @@ namespace AutoRepair
             DetailInfo = myDetailBuilder.ToString();
         }
 
+        // One short line per job instead of a stack trace per block.
+        private void LogJobEnd()
+        {
+            string problem = myLastProblem == FailReasonType.None ? "" : $", last problem {myLastProblem}";
+            MyLog.Default.WriteLineAndConsole($"M&M job on '{Projector.CubeGrid.CustomName}' ended {results}: built {myBuiltCount}, repaired {myRepairedCount}, dropped {myFailedBuilds + myFailedRepairs}{problem}");
+        }
+
         private string FailedBlocksText()
         {
             string built = myFailedBuilds == 1 ? "1 block" : $"{myFailedBuilds} blocks";
@@ -951,7 +916,7 @@ namespace AutoRepair
         private void ConstructionInit()
         {
             // Say so at Activate, before the start delay, instead of ending on Missing_Components.
-            if (!myInventoryHelper.HasContainers(Projector.CubeGrid))
+            if (!MyAPIGateway.Session.CreativeMode && !myInventoryHelper.HasContainers(Projector.CubeGrid))
             {
                 ConstructionReset();
                 results = RepairErrors.No_Containers;
@@ -965,6 +930,9 @@ namespace AutoRepair
             results = RepairErrors.None;
             myFailedBuilds = 0;
             myFailedRepairs = 0;
+            myBuiltCount = 0;
+            myRepairedCount = 0;
+            myLastProblem = FailReasonType.None;
 
             if (MGPAdapter.Available)
                 myBlockSource = new BlockSourceMGP(this);
