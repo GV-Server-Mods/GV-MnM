@@ -1,0 +1,22 @@
+# GVK-Settings#860: an M&M keeps its settings and boost time over a save and a reload, with the first save clean.
+# This world loads GV_MnM alone, so the game asks the M&M's own IsSerialized (the first save used to fail with
+# "Collection was modified" when the M&M made its storage component during the save). The same loss with GVK_Settings loaded
+# is covered by GV-FactionHangar's hangar-mnm-save-reload.
+clear
+set world GameMode=Survival
+set player dmgmod=0 helmet=true oxygen=1 energy=1
+build m LargeBlockBatteryBlock@0,0,0 MnMLarge@1,0,0 LargeBlockSmallContainer@2,0,0 owner=player at=space ship pin noplate share=All
+until m/Battery working=true within=5
+wait 2
+set m/LargeBlockSmallContainer[0] item:Component/ZoneChip=40
+set m/MnMLarge AutoRepairEnable=true
+set m/MnMLarge Text=40
+press m/MnMLarge Boost
+until m/MnMLarge BoostSwitch=true detail~"Boost ON" within=5
+save
+expect m/MnMLarge storage:801f61c8-140e-4f2e-9a0a-b14889776868!=none
+reload
+wait 5
+terminal m/MnMLarge
+wait 2
+expect m/MnMLarge AutoRepairEnable=true BoostSwitch=true detail~"Boost ON"

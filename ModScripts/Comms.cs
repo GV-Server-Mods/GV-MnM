@@ -122,7 +122,11 @@ namespace AutoRepair
         {
             byte[] data = Pack(DataType.Sync, new ObjectContainer() { settings = change });
             if (MyAPIGateway.Session.IsServer)
+            {
                 MyAPIGateway.Multiplayer.SendMessageToOthers(ChannelId, data);
+                // Every setting the server changes goes through here: save it to the block's mod storage too.
+                GetLogic(change._blockId ?? 0)?.SaveNow();
+            }
             else
                 MyAPIGateway.Multiplayer.SendMessageToServer(ChannelId, data);
         }
