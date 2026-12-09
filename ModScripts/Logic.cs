@@ -52,6 +52,9 @@ namespace AutoRepair
         private List<IMyTerminalBlock> myBoostBlocks = new List<IMyTerminalBlock>();
 
         private readonly Guid cpmID = new Guid("801f61c8-140e-4f2e-9a0a-b14889776868");
+        // The saved copy of the timers is at most this many seconds old (the timers are whole seconds, so at most this much is lost).
+        private const int SaveIntervalSeconds = 10;
+        private int mySecondsToSave = SaveIntervalSeconds;
         public bool isServer;
         public bool isDedicated;
         public int gameThreadId;
@@ -192,6 +195,13 @@ namespace AutoRepair
         {
             try
             {
+                // The boost and build timers count down on their own; keep the saved copy within SaveIntervalSeconds of them.
+                if (settings != null && (settings.TokenTimer > 0 || settings.BuildTimer > 0) && --mySecondsToSave <= 0)
+                {
+                    mySecondsToSave = SaveIntervalSeconds;
+                    SaveSettingsSafe();
+                }
+
                 if (settings == null || !settings.Enabled || !Projector.IsWorking)
                     return;
 
@@ -474,6 +484,7 @@ namespace AutoRepair
             int seconds = session.config.boostTime * amount;
             settings.TokenTimer += seconds;
             settings.BoostEnabled = true;
+            SaveNow();
             Comms.NotifyPlayer(steamId, $"Added {TimeSpan.FromSeconds(seconds)} of boost", true);
             if (settings.Enabled && Projector.IsWorking)
                 SetDetailInfo();
@@ -1148,12 +1159,16 @@ namespace AutoRepair
             try
             {
                 Settings data = new Settings(Projector.EntityId);
-                if (Projector.Storage != null)
-                {
-                    byte[] byteData;
 
-                    string storage = Projector.Storage[cpmID];
-                    byteData = Convert.FromBase64String(storage);
+                // The storage component is made here, never while the game saves: adding a component to the block during
+                // its serialize makes the first save fail with "Collection was modified".
+                if (isServer && Projector.Storage == null)
+                    Projector.Storage = new MyModStorageComponent();
+
+                string storage;
+                if (Projector.Storage != null && Projector.Storage.TryGetValue(cpmID, out storage))
+                {
+                    byte[] byteData = Convert.FromBase64String(storage);
                     data = MyAPIGateway.Utilities.SerializeFromBinary<Settings>(byteData);
 
                     // Storage saved under another entity id means this block was respawned (hangar, paste) or copied
@@ -1181,9 +1196,28 @@ namespace AutoRepair
             }
         }
 
-        // The game asks this when it saves the block (world save, blueprint, grid copy): the settings go into mod storage then,
-        // not on every change.
+        // The game asks this when it saves the block, but only when this logic sits alone on the block: with a second game
+        // logic (GVK_Settings puts one on every projector) the game wraps both and never asks. So the settings are also
+        // written when they change (SaveNow) and every SaveIntervalSeconds while a timer runs (RunSecond). This call
+        // only brings the timers up to the second when the game does ask.
         public override bool IsSerialized()
+        {
+            SaveSettingsSafe();
+            return base.IsSerialized();
+        }
+
+        // Server: a setting or the boost changed. Written at once, so a save or a hangar store in the same tick has it. A change
+        // is rare (a terminal press, a boost purchase) and the write is a few dozen bytes.
+        public void SaveNow()
+        {
+            if (!isServer || settings == null)
+                return;
+
+            mySecondsToSave = SaveIntervalSeconds;
+            SaveSettingsSafe();
+        }
+
+        private void SaveSettingsSafe()
         {
             try
             {
@@ -1194,13 +1228,13 @@ namespace AutoRepair
             {
                 MyLog.Default.WriteLineAndConsole($"M&M SaveSettings exception: {ex.Message}");
             }
-            return base.IsSerialized();
         }
 
+        // Never makes the storage component (that is LoadSettings' job): adding one while the game saves breaks the save.
         private void SaveSettings()
         {
             if (Projector.Storage == null)
-                Projector.Storage = new MyModStorageComponent();
+                return;
 
             settings._blockId = Projector.EntityId;
             Projector.Storage[cpmID] = Convert.ToBase64String(MyAPIGateway.Utilities.SerializeToBinary(settings));
