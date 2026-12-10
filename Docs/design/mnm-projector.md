@@ -2,7 +2,7 @@
 title: MnM Projector
 covers:
   - ModScripts/*.cs
-checked: 2026-12-06
+checked: 2026-12-09
 ---
 
 # MnM Projector
@@ -32,7 +32,7 @@ Any block with an inventory on the projector's grid and the grids connected to i
 - **Info text** goes only to players with that terminal open.
 - **Color Blocks** recolors on the server, a slice of blocks per tick, skipping blocks already right, for players with access, once per cooldown.
 
-The settings are saved into the block's mod storage when the game saves the block (`Logic.IsSerialized`). Their protobuf field numbers (`Settings.cs`) are what saved blocks hold: never renumber them, and never reuse 10.
+The server writes the settings into the block's mod storage whenever a setting or boost changes (`Logic.SaveNow`), every 10 seconds while a build or boost timer runs (`Logic.RunSecond`), and in `Logic.IsSerialized` when the game calls it (the composite logic skips `IsSerialized` when another mod attaches a second game logic to the projector); the storage component is created at load (`Logic.LoadSettings`), not during a save. Their protobuf field numbers (`Settings.cs`) are what saved blocks hold: never renumber them, and never reuse 10.
 
 ## Config
 
