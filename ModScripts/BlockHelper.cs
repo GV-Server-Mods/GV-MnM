@@ -220,13 +220,13 @@ namespace AutoRepair
 
         public float GetBlockBuildTime(IMySlimBlock block, ConstructType type)
         {
-            // A repair takes the share of the full time that the block is missing: built-up integrity less damage. Dents alone
-            // take no time.
+            // A repair takes the share of the full time, in whole seconds rounded down, that the block's build level is missing.
+            // Damage does not lower the build level (only grinding does), so damage and dents take no time and are welded
+            // Zero_Construction_Time_Blocks_Per_Pass a second, as in the live release before hub #790.
             if (type == ConstructType.Repair)
             {
-                float time = BlockSourceBase.GetBlockBuildTime(block.BlockDefinition, WelderSpeed, IsBoosted);
-                float integrityRatio = block.MaxIntegrity > 0 ? block.Integrity / block.MaxIntegrity : 1f;
-                return time * MathHelper.Clamp(1.0f - integrityRatio, 0.0f, 1.0f);
+                double time = Math.Ceiling(BlockSourceBase.GetBlockBuildTime(block.BlockDefinition, WelderSpeed, IsBoosted));
+                return (int)(time * MathHelper.Clamp(1.0f - block.BuildLevelRatio, 0.0f, 1.0f));
             }
             return BlockSourceBase.GetBlockBuildTime(block.BlockDefinition, WelderSpeed, IsBoosted);
         }
@@ -234,10 +234,15 @@ namespace AutoRepair
         public int GetBlockBuildTimeTotal()
         {
             float totalTime = 0;
+            int zeroTimeBlocks = 0;
             foreach (var block in myFoundBlocks)
-                totalTime += GetBlockBuildTime(block.myBlock, block.myConstructType);
+            {
+                float time = GetBlockBuildTime(block.myBlock, block.myConstructType);
+                if (time <= 0) zeroTimeBlocks++; else totalTime += time;
+            }
 
-            return (int)Math.Ceiling(totalTime) + Logic.ourConstructionDelaySeconds;
+            return (int)Math.Ceiling(totalTime) + Logic.ourConstructionDelaySeconds +
+                (int)Math.Ceiling((float)zeroTimeBlocks / Session.Instance.config.zeroTimeBlocksPerPass);
         }
 
 
