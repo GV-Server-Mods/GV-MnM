@@ -107,6 +107,8 @@ namespace AutoRepair
         private Dictionary<string, int> myWaitNeeded = new Dictionary<string, int>();
         private List<KeyValuePair<string, int>> myWaitSorted = new List<KeyValuePair<string, int>>();
         private StringBuilder myWaitBuilder = new StringBuilder();
+        private StringBuilder myWaitLogBuilder = new StringBuilder();
+        private string myWaitLogged;
         private string mySkippedDlcText;
         private IMyCubeGrid mySubscribedGrid;
 
@@ -587,7 +589,10 @@ namespace AutoRepair
                             return;
                         }
                         if (myWaitSeconds < 0)
+                        {
                             myWaitSeconds = 0;
+                            myWaitLogged = null;
+                        }
                         UpdateWaitSummary();
                         return;
                     }
@@ -678,9 +683,9 @@ namespace AutoRepair
             mySkippedDlcText = myBlockSource.SkippedDlcText;
         }
 
-        // What the job waits for, shown on the panel: each component cargo is short of, with what cargo holds against what
-        // the remaining blocks still need, so a short count is not read as the whole need (hub #790, a turret 7 plates short
-        // with 233 in cargo read as "needs 7").
+        // What the job waits for, shown on the panel: each component cargo is short of, up to three. The log line also gives
+        // what cargo holds against what the remaining blocks still need, so a short count is not read as the whole need
+        // (hub #790, a turret 7 plates short with 233 in cargo read as "needs 7").
         private void UpdateWaitSummary()
         {
             int blocks = myBlockSource.RemainingBlocks;
@@ -709,25 +714,43 @@ namespace AutoRepair
                 myWaitSorted.Add(pair);
             myWaitSorted.SortNoAlloc((a, b) => b.Value.CompareTo(a.Value));
 
+            // The panel line stays short; the cargo and block figures go to the log, one line per change.
             string stillNeed = blocks == 1 ? "the block still needs" : "the blocks left still need";
             myWaitBuilder.Clear();
+            myWaitLogBuilder.Clear();
             int shown = Math.Min(3, myWaitSorted.Count);
-            for (int i = 0; i < shown; i++)
+            for (int i = 0; i < myWaitSorted.Count; i++)
             {
-                if (i > 0)
-                    myWaitBuilder.Append("\n   ");
+                string name = ComponentName(myWaitSorted[i].Key);
                 int shortBy = myWaitSorted[i].Value;
                 int needed;
                 myWaitNeeded.TryGetValue(myWaitSorted[i].Key, out needed);
-                myWaitBuilder.Append("Short ").Append(shortBy).Append(' ').Append(ComponentName(myWaitSorted[i].Key))
+
+                if (i < shown)
+                {
+                    if (i > 0)
+                        myWaitBuilder.Append("\n   ");
+                    myWaitBuilder.Append("Still short: ").Append(shortBy).Append(' ').Append(name);
+                }
+
+                if (i > 0)
+                    myWaitLogBuilder.Append("; ");
+                myWaitLogBuilder.Append("short ").Append(shortBy).Append(' ').Append(name)
                     .Append(" (cargo has ").Append(needed - shortBy).Append(", ").Append(stillNeed).Append(' ').Append(needed).Append(')');
             }
             if (myWaitSorted.Count > shown)
             {
                 int more = myWaitSorted.Count - shown;
-                myWaitBuilder.Append("\n   Short of ").Append(more).Append(more == 1 ? " more component" : " more components");
+                myWaitBuilder.Append("\n   Still short of ").Append(more).Append(more == 1 ? " more component" : " more components");
             }
             myWaitSummary = myWaitBuilder.ToString();
+
+            string logText = myWaitLogBuilder.ToString();
+            if (logText != myWaitLogged)
+            {
+                myWaitLogged = logText;
+                MyLog.Default.WriteLineAndConsole($"M&M job on '{Projector.CubeGrid.CustomName}' waiting for components: {logText}");
+            }
         }
 
         private static string ComponentName(string subtype)
