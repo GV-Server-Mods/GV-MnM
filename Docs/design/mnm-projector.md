@@ -2,7 +2,7 @@
 title: MnM Projector
 covers:
   - ModScripts/*.cs
-checked: 2026-12-09
+checked: 2026-12-13
 ---
 
 # MnM Projector
@@ -13,7 +13,7 @@ How the projector builds and repairs, where its parts come from, and what the se
 
 1. **Activate.** The server checks the start rules (`Logic.CanConstruct`): the grid is parked (under 2 m/s, a station is not needed), the projector has an owner, that owner leads the grid (same faction as its main owner, or the same player), enough of the projection is built (`Built_Percentage`), and, in survival, building has Multigrid Projector (MGP) on the server. Repairs need no MGP.
 2. **Collect.** The job lists the projected blocks it can build and the damaged or dented blocks on every grid joined to the projector's by rotors, pistons and hinges. Blocks that need a DLC the projector's owner lacks are set aside and named on the panel.
-3. **One block at a time.** A short start delay, then each block takes its own time: its build time from the definition, divided by the world's welder speed, times `Base_Time_Multiplier`, and divided by `Boost_Multiplier` while boosted. A repair takes the share of that time the block is missing, damage included; dents alone take none. Fractions of a second carry to the next block, so short blocks share a second.
+3. **One block at a time.** A short start delay, then each block takes its own time: its build time from the definition, divided by the world's welder speed, times `Base_Time_Multiplier`, and divided by `Boost_Multiplier` while boosted. Fractions of a second carry to the next block, so short blocks share a second. A repair takes the share of that time, in whole seconds rounded down, that the block's build level is missing. Damage and dents leave the build level full (only grinding lowers it), so damaged blocks take no time and are welded `Zero_Construction_Time_Blocks_Per_Pass` a second, as in the live release before #790 (owner, 2026-12-13: not a change players should see).
 4. **Builds like a hand weld.** The game places the block at its first stage; the mod takes that first component from cargo, moves the rest into the block, welds it to full and resets its dents. The block keeps the owner the game gives it, so MGP's hotbar repair keeps its links. A block placed but short of parts stays a construction site and comes back as a repair.
 5. **Waits for components.** When nothing left can be done, the job waits up to `Wait_For_Components_Seconds`, looks again every 5 seconds and lists on the panel each component cargo is short of, up to three, one per line (`Still short: 7 Steel Plate`; any more end in `Still short of 2 more components`). The log gets one line when the wait starts or the shortfall changes, with what cargo holds against what the remaining blocks still need (`short 7 Steel Plate (cargo has 233, the block still needs 240)`). A block starts only when cargo holds everything it still needs, so one big stage, such as a turret's last 240 Steel Plate, can hold the job with plenty of plates in cargo. Then it ends as `Missing_Components`. Components taken from cargo during a block's timer send that block back to the queue.
 6. **Ends.** Before reporting `Completed`, the job resets dents made after it started, a slice of armor blocks per second. A split or merge mid-job collects again and carries on.
@@ -53,4 +53,4 @@ A missing key takes its default; the mod writes `Wait_For_Components_Seconds` in
 
 ## Tests
 
-The setk scenarios in [setk-mod-tests](https://github.com/Blaylock1988/setk-mod-tests) `MnM/` cover the timer, dents, creative, the component wait, splits, the start state and server-side boost; the MGP ones need the game (`setk live test`).
+The setk scenarios in [setk-mod-tests](https://github.com/Blaylock1988/setk-mod-tests) `MnM/` cover the timer, the damage batch (`mnm-light-damage-batch`), dents, creative, the component wait, splits, the start state and server-side boost; the MGP ones need the game (`setk live test`).
