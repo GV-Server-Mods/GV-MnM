@@ -23,7 +23,7 @@ namespace AutoRepair
         [ProtoMember(6)] [XmlElement("ContainerTag")] public string containerTag = "[mnm]";
         [ProtoMember(7)] [XmlElement("Zero_Construction_Time_Blocks_Per_Pass")] public int zeroTimeBlocksPerPass = 25;
         // How long a job with nothing it can do waits for components before it ends with Missing_Components. 0 ends at once.
-        [ProtoMember(8)] [XmlElement("Wait_For_Components_Seconds")] public int waitForComponents = 600;
+        [ProtoMember(8)] [XmlElement("Wait_For_Components_Seconds")] public int waitForComponents = 1800;
 
         public Config()
         {

@@ -47,7 +47,7 @@ The server writes the settings into the block's mod storage whenever a setting o
 | `Built_Percentage` | Share of the projection that must be built before a job may start (0 for none) |
 | `ContainerTag` | Name tag a block needs for its parts to count (empty for none) |
 | `Zero_Construction_Time_Blocks_Per_Pass` | Most blocks one pass works through when they take no time |
-| `Wait_For_Components_Seconds` | How long a job waits for components before it ends (0 ends at once) |
+| `Wait_For_Components_Seconds` | How long a job waits for components before it ends (default 1800, 30 minutes; 0 ends at once) |
 
 A missing key takes its default; the mod writes `Wait_For_Components_Seconds` into an existing file that lacks it.
 
