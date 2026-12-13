@@ -104,6 +104,7 @@ namespace AutoRepair
         private const int WaitRecheckSeconds = 5;
         private string myWaitSummary;
         private Dictionary<string, int> myWaitComponents = new Dictionary<string, int>();
+        private Dictionary<string, int> myWaitNeeded = new Dictionary<string, int>();
         private List<KeyValuePair<string, int>> myWaitSorted = new List<KeyValuePair<string, int>>();
         private StringBuilder myWaitBuilder = new StringBuilder();
         private string mySkippedDlcText;
@@ -677,16 +678,28 @@ namespace AutoRepair
             mySkippedDlcText = myBlockSource.SkippedDlcText;
         }
 
-        // What the job waits for, shown on the panel: the components the remaining blocks need beyond what cargo holds.
+        // What the job waits for, shown on the panel: each component cargo is short of, with what cargo holds against what
+        // the remaining blocks still need, so a short count is not read as the whole need (hub #790, a turret 7 plates short
+        // with 233 in cargo read as "needs 7").
         private void UpdateWaitSummary()
         {
+            int blocks = myBlockSource.RemainingBlocks;
             myWaitComponents.Clear();
-            myBlockSource.GetMissingComponentsAll(myWaitComponents);
-            myInventoryHelper.GetInventoriesContainingMissingComponents(Projector.CubeGrid, myWaitComponents, null);
+
+            // Creative takes nothing from cargo, so only blocked blocks make it wait.
+            if (!MyAPIGateway.Session.CreativeMode)
+            {
+                myBlockSource.GetMissingComponentsAll(myWaitComponents);
+                myWaitNeeded.Clear();
+                foreach (var pair in myWaitComponents)
+                    myWaitNeeded[pair.Key] = pair.Value;
+
+                // Leaves only what cargo is short of.
+                myInventoryHelper.GetInventoriesContainingMissingComponents(Projector.CubeGrid, myWaitComponents, null);
+            }
 
             if (myWaitComponents.Count == 0)
             {
-                int blocks = myBlockSource.RemainingBlocks;
                 myWaitSummary = blocks == 1 ? "1 block can't be built yet" : $"{blocks} blocks can't be built yet";
                 return;
             }
@@ -696,17 +709,24 @@ namespace AutoRepair
                 myWaitSorted.Add(pair);
             myWaitSorted.SortNoAlloc((a, b) => b.Value.CompareTo(a.Value));
 
+            string stillNeed = blocks == 1 ? "the block still needs" : "the blocks left still need";
             myWaitBuilder.Clear();
-            myWaitBuilder.Append("Needs: ");
             int shown = Math.Min(3, myWaitSorted.Count);
             for (int i = 0; i < shown; i++)
             {
                 if (i > 0)
-                    myWaitBuilder.Append(", ");
-                myWaitBuilder.Append(myWaitSorted[i].Value).Append(' ').Append(ComponentName(myWaitSorted[i].Key));
+                    myWaitBuilder.Append("\n   ");
+                int shortBy = myWaitSorted[i].Value;
+                int needed;
+                myWaitNeeded.TryGetValue(myWaitSorted[i].Key, out needed);
+                myWaitBuilder.Append("Short ").Append(shortBy).Append(' ').Append(ComponentName(myWaitSorted[i].Key))
+                    .Append(" (cargo has ").Append(needed - shortBy).Append(", ").Append(stillNeed).Append(' ').Append(needed).Append(')');
             }
             if (myWaitSorted.Count > shown)
-                myWaitBuilder.Append($", {myWaitSorted.Count - shown} more");
+            {
+                int more = myWaitSorted.Count - shown;
+                myWaitBuilder.Append("\n   Short of ").Append(more).Append(more == 1 ? " more component" : " more components");
+            }
             myWaitSummary = myWaitBuilder.ToString();
         }
 
