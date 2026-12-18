@@ -27,6 +27,7 @@ namespace AutoRepair
         public string token;
         public MyDefinitionId tokenId;
         public string tokenName = "";
+        public bool boostAvailable;
         // The M&M whose terminal this player has open, or null.
         public IMyTerminalBlock current;
         private List<IMyAssembler> assemblerBlocks = new List<IMyAssembler>();
@@ -52,16 +53,32 @@ namespace AutoRepair
         private const int ColorBlocksPerTick = 200;
         private const int ColorCooldownFrames = 600;
 
-        public void SetToken(string boostItem)
+        public void SetToken(string boostItem, bool log = false)
         {
+            tokenId = default(MyDefinitionId);
+            token = "";
+            tokenName = "";
+            boostAvailable = false;
+
+            string trimmed = boostItem == null ? "" : boostItem.Trim();
             MyDefinitionId id;
-            if (!MyDefinitionId.TryParse(boostItem, out id))
+            MyPhysicalItemDefinition def;
+            if (trimmed.Length == 0
+                || !MyDefinitionId.TryParse(trimmed, out id)
+                || !MyDefinitionManager.Static.TryGetPhysicalItemDefinition(id, out def))
+            {
+                if (log)
+                {
+                    string shown = trimmed.Length == 0 ? "(empty)" : trimmed;
+                    MyLog.Default.WriteLineAndConsole($"M&M Config.xml: Boost_Consumption_Item was {shown}, using boost disabled");
+                }
                 return;
+            }
 
             tokenId = id;
             token = id.SubtypeName;
-            MyPhysicalItemDefinition def;
-            tokenName = MyDefinitionManager.Static.TryGetPhysicalItemDefinition(id, out def) ? def.DisplayNameText : token;
+            tokenName = def.DisplayNameText;
+            boostAvailable = true;
         }
 
         public override void BeforeStart()
@@ -573,6 +590,9 @@ namespace AutoRepair
 
         private string TokenLabelText(IMyTerminalBlock block)
         {
+            if (!boostAvailable)
+                return "Boost is not set up on this server";
+
             var settings = GetSettings(block);
             int amount = settings == null ? 0 : settings.TokensToAdd;
             int boostTime = config == null ? 0 : config.boostTime;
@@ -584,6 +604,12 @@ namespace AutoRepair
         {
             var logic = GetLogic(block);
             if (logic == null || logic.settings == null) return;
+
+            if (!boostAvailable)
+            {
+                Audio.PlayClip("RealHudUnable", "Boost is not set up on this server");
+                return;
+            }
 
             int amount = logic.settings.TokensToAdd;
             if (amount <= 0)

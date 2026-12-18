@@ -435,7 +435,7 @@ namespace AutoRepair
         // for what it took. Concurrent purchases each add their own time.
         public void BuyBoost(ulong steamId, int amount)
         {
-            if (settings == null || amount <= 0 || amount > MaxBoostItems)
+            if (settings == null)
                 return;
 
             long identity = MyAPIGateway.Players.TryGetIdentityId(steamId);
@@ -443,6 +443,15 @@ namespace AutoRepair
                 return;
 
             var session = Session.Instance;
+            if (session == null || !session.boostAvailable)
+            {
+                Comms.NotifyPlayer(steamId, "Boost is not set up on this server", false);
+                return;
+            }
+
+            if (amount <= 0 || amount > MaxBoostItems)
+                return;
+
             MyDefinitionId boostId = session.tokenId;
 
             myBoostBlocks.Clear();
@@ -484,7 +493,7 @@ namespace AutoRepair
             }
             myBoostBlocks.Clear();
 
-            int seconds = session.config.boostTime * amount;
+            int seconds = (int)Math.Min((long)session.config.boostTime * amount, int.MaxValue - settings.TokenTimer);
             settings.TokenTimer += seconds;
             settings.BoostEnabled = true;
             SaveNow();
