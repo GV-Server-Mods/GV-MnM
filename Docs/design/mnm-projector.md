@@ -51,6 +51,17 @@ The server writes the settings into the block's mod storage whenever a setting o
 
 Out-of-range values clamp to the nearest limit; `NaN`, empty numbers and wrong types fall back to the default. The server logs one line per fix (`M&M Config.xml: <key> was <read>, using <used>`); clients re-run the same clamp silently on what the server sends. A missing `Config.xml` is written with the defaults, and a file lacking any option keeps its values and is written back with the missing options added at their defaults, logging one line naming them.
 
+## Where the code lives
+
+All in `ModScripts/`:
+
+- `Logic.cs`: the block's game logic: load, the 100-tick check, the start rules and start state, Activate, terminal changes from players, boost purchases, and saving the settings.
+- `Job.cs`: one projector's job (class `Job`, owned by `Logic`): the queue, the timers, the component wait, the loop that builds and repairs, and the end-of-job log line.
+- `Panel.cs`: the info text and the players it is sent to (part of `Logic`).
+- `Session.cs`: the session: the once-a-second run of every M&M, the config and boost item, the viewed-terminal ping and Color Blocks.
+- `Terminal.cs`: the terminal controls and what they read and change (part of `Session`).
+- `BlockHelper.cs` (the block lists and MGP calls), `InventoryHelper.cs` (cargo), `Comms.cs` (network), `Config.cs`, `Settings.cs` (saved data) and the `MGP *.cs` API files.
+
 ## Tests
 
 The setk scenarios in [setk-mod-tests](https://github.com/Blaylock1988/setk-mod-tests) `MnM/` cover the timer, the damage batch (`mnm-light-damage-batch`), dents, creative, the component wait, splits, the start state and server-side boost; the MGP ones need the game (`setk live test`).
