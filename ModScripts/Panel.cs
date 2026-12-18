@@ -13,6 +13,15 @@ namespace AutoRepair
         private List<ulong> myViewerScratch = new List<ulong>();
         private const int ViewerTimeoutFrames = 180;
 
+        // The job state the panel shows (Job.cs).
+        private bool myHasCompletedConstruction => myJob.myHasCompletedConstruction;
+        private ActiveBlock myActiveBlock => myJob.myActiveBlock;
+        private int myWaitSeconds => myJob.myWaitSeconds;
+        private string myWaitSummary => myJob.myWaitSummary;
+        private int myFailedBuilds => myJob.myFailedBuilds;
+        private int myFailedRepairs => myJob.myFailedRepairs;
+        private string mySkippedDlcText => myJob.mySkippedDlcText;
+
         public bool myControlPanelOnOpenUpdate;
         private int myConstructionCompleteETC;
         private StringBuilder myDetailBuilder = new StringBuilder();
