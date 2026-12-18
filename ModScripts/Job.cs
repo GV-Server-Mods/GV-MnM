@@ -38,7 +38,6 @@ namespace AutoRepair
         private Settings settings => myLogic.settings;
         private IMyProjector Projector => myLogic.Projector;
         private InventoryHelper myInventoryHelper => myLogic.myInventoryHelper;
-        private static MGPAdapter MGPAdapter => Logic.MGPAdapter;
         private RepairErrors results { get { return myLogic.results; } set { myLogic.results = value; } }
         private bool myCanConstruct { get { return myLogic.myCanConstruct; } set { myLogic.myCanConstruct = value; } }
         private bool CanConstruct() { return myLogic.CanConstruct(); }
@@ -66,6 +65,9 @@ namespace AutoRepair
         public bool myHasCompletedConstruction;
         private Settings mySettingsAtConstructionTime;
         public IBlockSource myBlockSource;
+        // How this job reads the projection and places blocks; myBuilder is null when it may only repair.
+        private IProjectionReader myReader;
+        private IBuilder myBuilder;
         // The block being worked on (myActiveBlockSlot, reused for every search), or null.
         public ActiveBlock myActiveBlock;
         private ActiveBlock myActiveBlockSlot = new ActiveBlock();
@@ -381,15 +383,13 @@ namespace AutoRepair
             try
             {
                 IMySlimBlock projected = target.myBlock;
-                if (target.myConstructType != ConstructType.Build || projected.IsDestroyed || !MGPAdapter.ProjectorCanBuild(Projector, activeBlock))
+                if (target.myConstructType != ConstructType.Build || projected.IsDestroyed || myBuilder == null || !myReader.CanBuild(Projector, target))
                 {
                     target.myLastFailReason = FailReasonType.Blocked;
                     return false;
                 }
 
-                IMyCubeGrid builtGrid = Projector.CubeGrid;
-                if (MGPAdapter.Available)
-                    builtGrid = MGPAdapter.MgpAgent.GetBuiltGrid(Projector.EntityId, target.myMGPBlockLocation.Value.GridIndex);
+                IMyCubeGrid builtGrid = myReader.GetBuiltGrid(Projector, target);
                 if (builtGrid == null)
                 {
                     target.myLastFailReason = FailReasonType.Blocked;
@@ -415,8 +415,7 @@ namespace AutoRepair
                 projected.ComputeWorldCenter(out projectedCenter);
                 Vector3I blockPos = builtGrid.WorldToGridInteger(projectedCenter);
 
-                // Calls MyProjectorBase.BuildInternal.
-                MGPAdapter.ProjectorBuild(Projector, activeBlock);
+                myBuilder.Build(Projector, target);
 
                 IMySlimBlock built = builtGrid.GetCubeBlock(blockPos);
                 if (built == null || built.BlockDefinition.Id != cubeDef.Id)
@@ -548,10 +547,10 @@ namespace AutoRepair
             myLastProblem = FailReasonType.None;
             myWaitSummary = null;
 
-            if (MGPAdapter.Available)
-                myBlockSource = new BlockSourceMGP(myLogic);
-            else
-                myBlockSource = new BlockSourceNormal(myLogic);
+            // Build_Mode picks both for the whole job (BuildPath.cs). With no builder the job repairs only.
+            myReader = BuildPath.Reader;
+            myBuilder = BuildPath.Builder;
+            myBlockSource = new BlockSource(myLogic, myReader);
 
             myBlockSource.CollectBlocks();
             mySkippedDlcText = myBlockSource.SkippedDlcText;

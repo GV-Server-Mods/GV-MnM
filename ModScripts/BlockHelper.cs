@@ -61,7 +61,7 @@ namespace AutoRepair
         public void UpdateMissingComponents()
         {
             myMissingComponents.Clear();
-            BlockSourceBase.GetMissingComponents(myBlockToConstruct.myBlock, myBlockToConstruct.myConstructType, myMissingComponents);
+            BlockSource.GetMissingComponents(myBlockToConstruct.myBlock, myBlockToConstruct.myConstructType, myMissingComponents);
         }
 
         public bool IsValid()
@@ -99,7 +99,7 @@ namespace AutoRepair
 
         public void GetMissingComponents(Dictionary<string, int> someMissingComponents)
         {
-            BlockSourceBase.GetMissingComponents(myBlock, myConstructType, someMissingComponents);
+            BlockSource.GetMissingComponents(myBlock, myConstructType, someMissingComponents);
         }
     }
 
@@ -122,10 +122,18 @@ namespace AutoRepair
 
     }
 
-    public abstract class BlockSourceBase : IBlockSource
+    // The job's block list and its one search loop. How the projection is read is the reader's business (BuildPath.cs).
+    public class BlockSource : IBlockSource
     {
-        public Logic Logic { get; protected set; }
+        public Logic Logic { get; private set; }
         public IMyProjector Projector { get { return Logic.Projector; } }
+        public IProjectionReader Reader { get; private set; }
+
+        public BlockSource(Logic aLogic, IProjectionReader aReader)
+        {
+            Logic = aLogic;
+            Reader = aReader;
+        }
 
         public int TotalBlocks { get; protected set; }
         public int RemainingBlocks { get { return myFoundBlocks.Count; } }
@@ -225,10 +233,10 @@ namespace AutoRepair
             // Zero_Construction_Time_Blocks_Per_Pass a second, as in the live release before hub #790.
             if (type == ConstructType.Repair)
             {
-                double time = Math.Ceiling(BlockSourceBase.GetBlockBuildTime(block.BlockDefinition, WelderSpeed, IsBoosted));
+                double time = Math.Ceiling(BlockSource.GetBlockBuildTime(block.BlockDefinition, WelderSpeed, IsBoosted));
                 return (int)(time * MathHelper.Clamp(1.0f - block.BuildLevelRatio, 0.0f, 1.0f));
             }
-            return BlockSourceBase.GetBlockBuildTime(block.BlockDefinition, WelderSpeed, IsBoosted);
+            return BlockSource.GetBlockBuildTime(block.BlockDefinition, WelderSpeed, IsBoosted);
         }
 
         public int GetBlockBuildTimeTotal()
@@ -272,7 +280,7 @@ namespace AutoRepair
             someMissingComponents.Clear();
             foreach (var block in myFoundBlocks)
             {
-                BlockSourceBase.GetMissingComponents(block.myBlock, block.myConstructType, someMissingComponents, false);
+                BlockSource.GetMissingComponents(block.myBlock, block.myConstructType, someMissingComponents, false);
             }
         }
 
@@ -287,11 +295,20 @@ namespace AutoRepair
             }
         }
 
-        public virtual void CollectBlocks()
+        public void CollectBlocks()
         {
             myFoundBlocks.Clear();
             myDentSweep.Clear();
             myDentSweepIndex = -1;
+
+            if (IsBuilding)
+                Reader.CollectBlocks(Projector, myFoundBlocks);
+
+            if (IsRepairing)
+                CollectBlocksRepair();
+
+            SetAsideDlcBlocks();
+            TotalBlocks = myFoundBlocks.Count;
         }
 
         // Dent sweep before a job reports Completed: blocks dented after Activate never joined the repair list. Bones only,
@@ -336,36 +353,9 @@ namespace AutoRepair
             return true;
         }
 
-        public abstract RepairErrors GetActiveBlock(InventoryHelper anInventoryHelper, ActiveBlock anActiveBlock);
-
-    }
-
-    public class BlockSourceMGP : BlockSourceBase
-    {
-        public BlockSourceMGP(Logic aLogic)
-        {
-            Logic = aLogic;
-        }
-
-        public override void CollectBlocks()
-        {
-            base.CollectBlocks();
-
-            if (IsBuilding)
-            {
-                Logic.MGPAdapter.CollectBlocks(Projector, myFoundBlocks);
-            }
-
-            if (IsRepairing)
-            {
-                CollectBlocksRepair();
-            }
-
-            SetAsideDlcBlocks();
-            TotalBlocks = myFoundBlocks.Count;
-        }
-
-        public override RepairErrors GetActiveBlock(InventoryHelper anInventoryHelper, ActiveBlock anActiveBlock)
+        // One pass over the queue: the first block that can be done now becomes the active block, with the inventories
+        // holding its components. The others go to the back of the queue.
+        public RepairErrors GetActiveBlock(InventoryHelper anInventoryHelper, ActiveBlock anActiveBlock)
         {
             int maxIterations = myFoundBlocks.Count;
             while (myFoundBlocks.Count > 0 && maxIterations > 0)
@@ -376,173 +366,66 @@ namespace AutoRepair
                 switch (block.myConstructType)
                 {
                     case ConstructType.Build:
-                        if (Projector.ProjectedGrid != null)
+                        // A build is not requeued while the projector has no projected grid.
+                        if (Projector.ProjectedGrid == null)
+                            break;
+
+                        if (Reader.CanBuild(Projector, block))
                         {
-                            if (Logic.MGPAdapter.ProjectorCanBuild(Projector, block))
-                            {
-                                block.GetMissingComponents(anActiveBlock.myMissingComponents);
-                                if (anInventoryHelper.GetInventoriesContainingMissingComponents(Projector.CubeGrid, anActiveBlock.myMissingComponents, anActiveBlock.myInventories))
-                                {
-                                    anActiveBlock.Initialize(block, GetBlockBuildTime(block.myBlock, block.myConstructType));
-                                    return RepairErrors.None;
-                                }
-                                else
-                                {
-                                    block.myLastFailReason = FailReasonType.MissingComponents;
-                                }
-                            }
-                            else
-                            {
-                                block.myLastFailReason = FailReasonType.Blocked;
-                            }
-                            
-                            if (Logic.MGPAdapter.ProjectorShouldChangeBuildToRepair(Projector, block))
-                            {
-                                // The block we have cached is in the Projected Preview Grid, we need the Built Block
-                                IMyCubeGrid builtGrid = Logic.MGPAdapter.MgpAgent.GetBuiltGrid(Projector.EntityId, block.myMGPBlockLocation.Value.GridIndex);
-                                if (builtGrid != null)
-                                {
-                                    var builtBlock = builtGrid.GetCubeBlock(block.myMGPBlockLocation.Value.Position);
-                                    if (builtBlock != null)
-                                    {
-                                        block.myBlock = builtBlock;
-                                        block.myConstructType = ConstructType.Repair;
-                                        block.myLastFailReason = FailReasonType.ConvertBuildToRepair;
-                                    }
-                                }
-                            }
-
-                            // Welded fully by someone else since it was queued: nothing left to do.
-                            if (block.myConstructType == ConstructType.Build &&
-                                Logic.MGPAdapter.GetBlockState(Projector, block) == MultigridProjector.Api.BlockState.FullyBuilt)
-                                break;
-
-                            // We cannot build this block at this time.
-                            // Note: We do not requeue if the projector has no projected grid
-                            myFoundBlocks.Enqueue(block);
+                            if (TryActivate(block, anInventoryHelper, anActiveBlock))
+                                return RepairErrors.None;
                         }
+                        else
+                        {
+                            block.myLastFailReason = FailReasonType.Blocked;
+                        }
+
+                        // Someone started welding it: it is finished as a repair of the real block.
+                        IMySlimBlock started = Reader.GetStartedBlock(Projector, block);
+                        if (started != null)
+                        {
+                            block.myBlock = started;
+                            block.myConstructType = ConstructType.Repair;
+                            block.myLastFailReason = FailReasonType.ConvertBuildToRepair;
+                        }
+
+                        // Welded fully by someone else since it was queued: nothing left to do.
+                        if (block.myConstructType == ConstructType.Build && Reader.IsFullyBuilt(Projector, block))
+                            break;
+
+                        myFoundBlocks.Enqueue(block);
                         break;
                     case ConstructType.Repair:
-                        if (Logic.MGPAdapter.ProjectorShouldChangeRepairToBuild(Projector, block))
+                        if (Reader.ShouldChangeRepairToBuild(Projector, block))
                         {
                             block.myConstructType = ConstructType.Build;
                             block.myLastFailReason = FailReasonType.ConvertRepairToBuild;
                         }
-                        else
+                        else if (TryActivate(block, anInventoryHelper, anActiveBlock))
                         {
-                            block.GetMissingComponents(anActiveBlock.myMissingComponents);
-                            if (anInventoryHelper.GetInventoriesContainingMissingComponents(Projector.CubeGrid, anActiveBlock.myMissingComponents, anActiveBlock.myInventories))
-                            {
-                                anActiveBlock.Initialize(block, GetBlockBuildTime(block.myBlock, block.myConstructType));
-                                return RepairErrors.None;
-                            }
-                            else
-                            {
-                                block.myLastFailReason = FailReasonType.MissingComponents;
-                            }
-                        }
-                        // We cannot build this block at this time.
-                        myFoundBlocks.Enqueue(block);
-
-                        break;
-                }
-            }
-
-            // We looped all the way around. We are out of blocks at this time.
-            return myFoundBlocks.Count > 0 ? RepairErrors.Missing_Components : RepairErrors.Completed;
-        }
-    }
-
-    public class BlockSourceNormal : BlockSourceBase
-    {
-        public BlockSourceNormal(Logic aLogic)
-        {
-            Logic = aLogic;
-        }
-        private bool AppendProjectedBlockNormal(IMySlimBlock block)
-        {
-            BuildCheckResult canBuildResult = Projector.CanBuild(block, false);
-            if (canBuildResult == BuildCheckResult.OK || canBuildResult == BuildCheckResult.NotConnected)
-            {
-                myFoundBlocks.Enqueue(new BlockToConstruct(block, ConstructType.Build, null));
-            }
-
-            return false;
-        }
-
-        private void CollectBlocksBuildableNormal()
-        {
-            if (Projector.IsProjecting)
-            {
-                IMyCubeGrid projectedGrid = Projector.ProjectedGrid;
-                if (projectedGrid != null)
-                {
-                    projectedGrid.GetBlocks(null, AppendProjectedBlockNormal);
-                }
-            }
-        }
-        public override void CollectBlocks()
-        {
-            base.CollectBlocks();
-
-            if (IsBuilding)
-            {
-                CollectBlocksBuildableNormal();
-            }
-            if (IsRepairing)
-            {
-                CollectBlocksRepair();
-            }
-
-            SetAsideDlcBlocks();
-            TotalBlocks = myFoundBlocks.Count;
-        }
-
-        public override RepairErrors GetActiveBlock(InventoryHelper anInventoryHelper, ActiveBlock anActiveBlock)
-        {
-            int maxIterations = myFoundBlocks.Count;
-            while (myFoundBlocks.Count > 0 && maxIterations > 0)
-            {
-                maxIterations--;
-                BlockToConstruct block = myFoundBlocks.Dequeue();
-
-                switch (block.myConstructType)
-                {
-                    case ConstructType.Build:
-                        if (Projector.ProjectedGrid != null)
-                        {
-                            if (Projector.CanBuild(block.myBlock, true) == BuildCheckResult.OK)
-                            {
-                                block.GetMissingComponents(anActiveBlock.myMissingComponents);
-                                if (anInventoryHelper.GetInventoriesContainingMissingComponents(Projector.CubeGrid, anActiveBlock.myMissingComponents, anActiveBlock.myInventories))
-                                {
-                                    anActiveBlock.Initialize(block, GetBlockBuildTime(block.myBlock, block.myConstructType));
-                                    return RepairErrors.None;
-                                }
-                            }
-                            // We cannot build this block at this time.
-                            // Note: We do not requeue if the projector has no projected grid
-                            myFoundBlocks.Enqueue(block);
-                        }
-                        break;
-                    case ConstructType.Repair:
-                        block.GetMissingComponents(anActiveBlock.myMissingComponents);
-                        if (anInventoryHelper.GetInventoriesContainingMissingComponents(Projector.CubeGrid, anActiveBlock.myMissingComponents, anActiveBlock.myInventories))
-                        {
-                            anActiveBlock.Initialize(block, GetBlockBuildTime(block.myBlock, block.myConstructType));
                             return RepairErrors.None;
                         }
-                        else
-                        {
-                            // We cannot build this block at this time.
-                            myFoundBlocks.Enqueue(block);
-                        }
+
+                        myFoundBlocks.Enqueue(block);
                         break;
                 }
             }
 
             // We looped all the way around. We are out of blocks at this time.
             return myFoundBlocks.Count > 0 ? RepairErrors.Missing_Components : RepairErrors.Completed;
+        }
+
+        private bool TryActivate(BlockToConstruct aBlock, InventoryHelper anInventoryHelper, ActiveBlock anActiveBlock)
+        {
+            aBlock.GetMissingComponents(anActiveBlock.myMissingComponents);
+            if (anInventoryHelper.GetInventoriesContainingMissingComponents(Projector.CubeGrid, anActiveBlock.myMissingComponents, anActiveBlock.myInventories))
+            {
+                anActiveBlock.Initialize(aBlock, GetBlockBuildTime(aBlock.myBlock, aBlock.myConstructType));
+                return true;
+            }
+
+            aBlock.myLastFailReason = FailReasonType.MissingComponents;
+            return false;
         }
     }
 
@@ -563,108 +446,7 @@ namespace AutoRepair
             return $"MGP {mgpVersion}";
         }
 
-        Dictionary<Vector3I, MultigridProjector.Api.BlockState> myBlockStatesScratchpad = new Dictionary<Vector3I, MultigridProjector.Api.BlockState>();
         public bool Available { get { return myMGPAgent.Available; } }
-
-        public MultigridProjector.Api.BlockState GetBlockState(IMyProjector aProjector, BlockToConstruct aBlockToConstruct)
-        {
-            if (myMGPAgent.Available)
-            {
-                if (!aBlockToConstruct.myMGPBlockLocation.HasValue)
-                    return MultigridProjector.Api.BlockState.Unknown;
-
-                MultigridProjector.Api.BlockState blockState =
-                    myMGPAgent.GetBlockState(
-                        aProjector.EntityId,
-                        aBlockToConstruct.myMGPBlockLocation.Value.GridIndex,
-                        aBlockToConstruct.myMGPBlockLocation.Value.Position);
-
-                return blockState;
-            }
-            return MultigridProjector.Api.BlockState.Unknown;
-        }
-
-        public bool ProjectorCanBuild(IMyProjector aProjector, ActiveBlock anActiveBlock)
-        {
-            return ProjectorCanBuild(aProjector, anActiveBlock.myBlockToConstruct);
-        }
-
-        public bool ProjectorCanBuild(IMyProjector aProjector, BlockToConstruct aBlockToConstruct)
-        {
-            if (myMGPAgent.Available)
-                return GetBlockState(aProjector, aBlockToConstruct) == MultigridProjector.Api.BlockState.Buildable;
-            else
-                return aProjector.CanBuild(aBlockToConstruct.myBlock, true) == BuildCheckResult.OK;
-        }
-
-        public bool ProjectorShouldChangeRepairToBuild(IMyProjector aProjector, BlockToConstruct aBlockToConstruct)
-        {
-            if (myMGPAgent.Available)
-            {
-                var blockState = GetBlockState(aProjector, aBlockToConstruct);
-                return blockState == MultigridProjector.Api.BlockState.Buildable || blockState == MultigridProjector.Api.BlockState.NotBuildable;
-            }
-            else
-            {
-                BuildCheckResult result = aProjector.CanBuild(aBlockToConstruct.myBlock, true);
-                return result == BuildCheckResult.OK ||  result == BuildCheckResult.NotConnected;
-            }
-        }
-
-        public bool ProjectorShouldChangeBuildToRepair(IMyProjector aProjector, BlockToConstruct aBlockToConstruct)
-        {
-            if (myMGPAgent.Available)
-                return GetBlockState(aProjector, aBlockToConstruct) == MultigridProjector.Api.BlockState.BeingBuilt;
-            else
-                return aProjector.CanBuild(aBlockToConstruct.myBlock, false) == BuildCheckResult.AlreadyBuilt;
-        }
-
-        public void ProjectorBuild(IMyProjector aProjector, ActiveBlock anActiveBlock)
-        {
-            var ownerId = aProjector.OwnerId;
-            var builtBy = aProjector.OwnerId;
-            if ( myMGPAgent.Available )
-            {
-                if (anActiveBlock.myBlockToConstruct.myMGPBlockLocation.HasValue)
-                {
-                    builtBy = (long)anActiveBlock.myBlockToConstruct.myMGPBlockLocation.Value.GridIndex;
-                }
-            }
-            aProjector.Build(anActiveBlock.myBlockToConstruct.myBlock, ownerId, aProjector.EntityId, true, builtBy);
-        }
-
-        private static readonly BoundingBoxI UnlimitedBoundingBoxI = new BoundingBoxI(Vector3I.MinValue, Vector3I.MaxValue);
-        private const int CollectBlockStateMask = (int)MultigridProjector.Api.BlockState.NotBuildable | (int)MultigridProjector.Api.BlockState.Buildable;
-
-        public void CollectBlocks(IMyProjector aProjector, Queue<BlockToConstruct> someFoundBlocks )
-        {
-            myBlockStatesScratchpad.Clear();
-            var subgridCount = myMGPAgent.GetSubgridCount(aProjector.EntityId);
-            for (var subgridIndex = 0; subgridIndex < subgridCount; subgridIndex++)
-            {
-                var previewGrid = myMGPAgent.GetPreviewGrid(aProjector.EntityId, subgridIndex);
-                if (previewGrid == null)
-                    continue;
-  
-                if (!myMGPAgent.GetBlockStates(myBlockStatesScratchpad, aProjector.EntityId, subgridIndex, UnlimitedBoundingBoxI, CollectBlockStateMask))
-                    continue;
-                
-                foreach (var location in myBlockStatesScratchpad.Keys)
-                {
-                    var block = previewGrid.GetCubeBlock(location);
-                    if (block == null)
-                    {
-                        continue;
-                    }
-                        
-
-                    BlockToConstruct blockToConstruct = new BlockToConstruct(block, ConstructType.Build, new MultigridProjector.Api.BlockLocation(subgridIndex, location));
-                    someFoundBlocks.Enqueue(blockToConstruct);
-                }
-
-                myBlockStatesScratchpad.Clear();
-            }
-        }
     }
 
 

@@ -60,7 +60,8 @@ All in `ModScripts/`:
 - `Panel.cs`: the info text and the players it is sent to (part of `Logic`).
 - `Session.cs`: the session: the once-a-second run of every M&M, the config and boost item, the viewed-terminal ping and Color Blocks.
 - `Terminal.cs`: the terminal controls and what they read and change (part of `Session`).
-- `BlockHelper.cs` (the block lists and MGP calls), `InventoryHelper.cs` (cargo), `Comms.cs` (network), `Config.cs`, `Settings.cs` (saved data) and the `MGP *.cs` API files.
+- `BuildPath.cs`: the projection readers and builders, and `BuildPath`, which picks them.
+- `BlockHelper.cs` (the block list and its search loop, `BlockSource`, and the MGP agent), `InventoryHelper.cs` (cargo), `Comms.cs` (network), `Config.cs`, `Settings.cs` (saved data) and the `MGP *.cs` API files.
 
 ## Tests
 
