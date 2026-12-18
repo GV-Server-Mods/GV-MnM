@@ -21,6 +21,7 @@ namespace AutoRepair
         [XmlElement("ContainerTag")] public string ContainerTag;
         [XmlElement("Zero_Construction_Time_Blocks_Per_Pass")] public string ZeroTimeBlocksPerPass;
         [XmlElement("Wait_For_Components_Seconds")] public string WaitForComponents;
+        [XmlElement("Build_Mode")] public string BuildMode;
     }
 
     [ProtoContract]
@@ -36,6 +37,14 @@ namespace AutoRepair
         [ProtoMember(7)] [XmlElement("Zero_Construction_Time_Blocks_Per_Pass")] public int zeroTimeBlocksPerPass = 25;
         // How long a job with nothing it can do waits for components before it ends with Missing_Components. 0 ends at once.
         [ProtoMember(8)] [XmlElement("Wait_For_Components_Seconds")] public int waitForComponents = 1800;
+        // Which builder places projected blocks: Auto, MGP or Vanilla (BuildPath.cs).
+        [ProtoMember(9)] [XmlElement("Build_Mode")] public string buildMode = "Auto";
+
+        // Build_Mode as read; Clamp leaves buildMode one of the enum's names.
+        [ProtoIgnore] [XmlIgnore] public BuildMode Mode
+        {
+            get { return buildMode == "MGP" ? BuildMode.MGP : (buildMode == "Vanilla" ? BuildMode.Vanilla : BuildMode.Auto); }
+        }
 
         private enum FieldKind { Int, Float, String }
 
@@ -48,6 +57,8 @@ namespace AutoRepair
             public readonly int DefaultInt;
             public readonly float DefaultFloat;
             public readonly string DefaultString;
+            // A string field limited to these names (any case); anything else becomes DefaultString.
+            public string[] Choices;
             public readonly Func<RawConfig, string> GetRaw;
             public readonly Func<Config, int> GetInt;
             public readonly Action<Config, int> SetInt;
@@ -98,6 +109,14 @@ namespace AutoRepair
             return new FieldSpec(name, FieldKind.String, 0f, 0f, 0, 0f, def, getRaw, null, null, null, null, get, set);
         }
 
+        private static FieldSpec ChoiceField(string name, string def, string[] choices,
+            Func<RawConfig, string> getRaw, Func<Config, string> get, Action<Config, string> set)
+        {
+            FieldSpec spec = StringField(name, def, getRaw, get, set);
+            spec.Choices = choices;
+            return spec;
+        }
+
         // Single source of truth for every Config.xml option: XML name, allowed range and default.
         private static readonly FieldSpec[] Fields = new FieldSpec[]
         {
@@ -117,6 +136,8 @@ namespace AutoRepair
                 r => r.ZeroTimeBlocksPerPass, c => c.zeroTimeBlocksPerPass, (c, v) => c.zeroTimeBlocksPerPass = v),
             IntField("Wait_For_Components_Seconds", 0, 86400, 1800,
                 r => r.WaitForComponents, c => c.waitForComponents, (c, v) => c.waitForComponents = v),
+            ChoiceField("Build_Mode", "Auto", new[] { "Auto", "MGP", "Vanilla" },
+                r => r.BuildMode, c => c.buildMode, (c, v) => c.buildMode = v),
         };
 
         public Config()
@@ -166,8 +187,30 @@ namespace AutoRepair
                 {
                     if (spec.GetString(this) == null)
                         spec.SetString(this, "");
+                    if (spec.Choices != null)
+                        ClampChoice(spec, log);
                 }
             }
+        }
+
+        // Matches any case and writes the name as the table spells it; an unknown name becomes the default.
+        private void ClampChoice(FieldSpec spec, bool log)
+        {
+            string val = spec.GetString(this);
+            string trimmed = val.Trim();
+            for (int i = 0; i < spec.Choices.Length; i++)
+            {
+                if (string.Equals(trimmed, spec.Choices[i], StringComparison.OrdinalIgnoreCase))
+                {
+                    if (val != spec.Choices[i])
+                        spec.SetString(this, spec.Choices[i]);
+                    return;
+                }
+            }
+
+            spec.SetString(this, spec.DefaultString);
+            if (log)
+                LogFix(spec.XmlName, FormatRaw(val), spec.DefaultString);
         }
 
         private static void LogFix(string xmlName, string readValue, string usedValue)

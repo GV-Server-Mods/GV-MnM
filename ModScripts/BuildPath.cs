@@ -2,10 +2,19 @@ using System.Collections.Generic;
 
 using Sandbox.ModAPI;
 using VRage.Game.ModAPI;
+using VRage.Utils;
 using VRageMath;
 
 namespace AutoRepair
 {
+    // Build_Mode in Config.xml.
+    public enum BuildMode
+    {
+        Auto,
+        MGP,
+        Vanilla,
+    }
+
     // Lists the projected blocks and says which can be built now. The search loop in BlockSource asks it; nothing else
     // in the job knows how the projection is read.
     public interface IProjectionReader
@@ -29,29 +38,55 @@ namespace AutoRepair
         void Build(IMyProjector aProjector, BlockToConstruct aBlock);
     }
 
-    // Picks the reader and builder. To swap a builder after a game update, write a new IBuilder (and an IProjectionReader
-    // if the projection is read differently) and return it here; the job and the search loop stay as they are.
+    // Picks the reader and builder for Build_Mode. To swap a builder after a game update, write a new IBuilder (and an
+    // IProjectionReader if the projection is read differently) and return it here; the job and the search loop stay as
+    // they are.
     public static class BuildPath
     {
         private static readonly MgpProjectionReader ourMgpReader = new MgpProjectionReader();
         private static readonly MgpBuilder ourMgpBuilder = new MgpBuilder();
         private static readonly VanillaProjectionReader ourVanillaReader = new VanillaProjectionReader();
         private static readonly VanillaBuilder ourVanillaBuilder = new VanillaBuilder();
+        private static bool ourVanillaWithMgpLogged;
 
         private static bool MgpLoaded => Logic.MGPAdapter.Available;
 
-        // Reads the projection for building and for Check Missing Comps: MGP's reader whenever MGP is loaded.
-        public static IProjectionReader Reader => MgpLoaded ? (IProjectionReader)ourMgpReader : ourVanillaReader;
+        // A client asks before the server's config arrives: Auto until then.
+        public static BuildMode Mode
+        {
+            get
+            {
+                var config = Session.Instance?.config;
+                return config == null ? BuildMode.Auto : config.Mode;
+            }
+        }
 
-        // Null when nothing can build: the M&M repairs only. MGP if loaded, else the vanilla projector in creative (the
-        // ~2026-11-20 game hotfix made it refuse survival builds for the M&M).
+        // Reads the projection for building and for Check Missing Comps. MGP's reader whenever MGP is loaded, unless
+        // Build_Mode is Vanilla.
+        public static IProjectionReader Reader => Mode != BuildMode.Vanilla && MgpLoaded ? (IProjectionReader)ourMgpReader : ourVanillaReader;
+
+        // Null when nothing can build: the M&M repairs only. Auto: MGP if loaded, else the vanilla projector in creative
+        // (the ~2026-11-20 game hotfix made it refuse survival builds for the M&M). MGP and Vanilla force their builder.
         public static IBuilder Builder
         {
             get
             {
-                if (MgpLoaded)
-                    return ourMgpBuilder;
-                return MyAPIGateway.Session.CreativeMode ? ourVanillaBuilder : null;
+                switch (Mode)
+                {
+                    case BuildMode.MGP:
+                        return MgpLoaded ? ourMgpBuilder : null;
+                    case BuildMode.Vanilla:
+                        if (MgpLoaded && !ourVanillaWithMgpLogged)
+                        {
+                            ourVanillaWithMgpLogged = true;
+                            MyLog.Default.WriteLineAndConsole("M&M Build_Mode is Vanilla, but the Multigrid Projector plugin is loaded and takes over every projector build. Remove it to test the game's own build.");
+                        }
+                        return ourVanillaBuilder;
+                    default:
+                        if (MgpLoaded)
+                            return ourMgpBuilder;
+                        return MyAPIGateway.Session.CreativeMode ? ourVanillaBuilder : null;
+                }
             }
         }
 
