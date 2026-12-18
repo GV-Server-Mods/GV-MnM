@@ -2,7 +2,7 @@
 title: MnM Projector
 covers:
   - ModScripts/*.cs
-checked: 2026-12-13
+checked: 2026-12-17
 ---
 
 # MnM Projector
@@ -27,7 +27,7 @@ Any block with an inventory on the projector's grid and the grids connected to i
 ## What the server decides
 
 - **Settings.** A player's terminal change is a request: the server applies terminal fields only, from players with access to the projector, and sends anyone else the real settings back.
-- **Boost.** The Boost button asks the server to spend a number of `Boost_Consumption_Item` from the projector's grid, from blocks that are not the buyer's enemy. The server takes them and adds `Boost_Time_Increase_Amount_Seconds` for each. Boost time runs down only while a block is being worked on and Enable Boost is on.
+- **Boost.** The Boost button asks the server to spend a number of `Boost_Consumption_Item` from the projector's grid, from blocks that are not the buyer's enemy. The server takes them and adds `Boost_Time_Increase_Amount_Seconds` for each. Boost time runs down only while a block is being worked on and Enable Boost is on. If `Boost_Consumption_Item` is not a valid physical item, boost is off for the world and the button refuses.
 - **Start state.** The server works out whether a job may start and syncs it (`Logic.StartStateSync`, a `MySync`); every player's Activate button follows it, and the server checks again when the press arrives, telling the player why if it refuses.
 - **Info text** goes only to players with that terminal open.
 - **Color Blocks** recolors on the server, a slice of blocks per tick, skipping blocks already right, for players with access, once per cooldown.
@@ -36,20 +36,20 @@ The server writes the settings into the block's mod storage whenever a setting o
 
 ## Config
 
-`Config.xml` in the world's storage folder for the mod; the server sends it to players. Defaults are in `ModScripts/Config.cs`, and the server's own file overrides them.
+`Config.xml` in the world's storage folder for the mod; the server sends it to players. Every option's XML name, range and default live in one table in `ModScripts/Config.cs`, and the server's own file overrides the defaults.
 
-| Key | What it sets |
-| --- | --- |
-| `Boost_Consumption_Item` | The item boost costs |
-| `Boost_Time_Increase_Amount_Seconds` | Boost time bought per item |
-| `Boost_Multiplier` | How much faster blocks go while boosted |
-| `Base_Time_Multiplier` | Scales every block's time |
-| `Built_Percentage` | Share of the projection that must be built before a job may start (0 for none) |
-| `ContainerTag` | Name tag a block needs for its parts to count (empty for none) |
-| `Zero_Construction_Time_Blocks_Per_Pass` | Most blocks one pass works through when they take no time |
-| `Wait_For_Components_Seconds` | How long a job waits for components before it ends (default 1800, 30 minutes; 0 ends at once) |
+| Key | Range | Default | What it sets |
+| --- | --- | --- | --- |
+| `Boost_Consumption_Item` | Any physical item ID | `MyObjectBuilder_Component/ZoneChip` | The item boost costs; an unknown or non-physical item switches boost off for the world |
+| `Boost_Time_Increase_Amount_Seconds` | `0`–`86400` | `600` | Boost time bought per item (seconds) |
+| `Boost_Multiplier` | `1`–`100` | `1.5` | How much faster blocks go while boosted (at least `1`, so boost never slows a build) |
+| `Base_Time_Multiplier` | `0.01`–`100` | `1.1` | Scales every block's time |
+| `Built_Percentage` | `0`–`1` | `0` | Share of the projection that must be built before a job may start (`0` for none) |
+| `ContainerTag` | Any string | `[mnm]` | Name tag a block needs for its parts to count (empty for none) |
+| `Zero_Construction_Time_Blocks_Per_Pass` | `1`–`100` | `25` | Most blocks one pass works through when they take no time |
+| `Wait_For_Components_Seconds` | `0`–`86400` | `1800` | How long a job waits for components before it ends (`0` ends at once) |
 
-A missing key takes its default; the mod writes `Wait_For_Components_Seconds` into an existing file that lacks it.
+Out-of-range values clamp to the nearest limit; `NaN`, empty numbers and wrong types fall back to the default. The server logs one line per fix (`M&M Config.xml: <key> was <read>, using <used>`); clients re-run the same clamp silently on what the server sends. A missing `Config.xml` is written with the defaults, and a file lacking any option keeps its values and is written back with the missing options added at their defaults, logging one line naming them.
 
 ## Tests
 

@@ -2,15 +2,27 @@
 using Sandbox.ModAPI;
 using System;
 using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
+using System.Globalization;
 using System.Xml.Serialization;
-using VRage.Game;
 using VRage.Utils;
 
 namespace AutoRepair
 {
+    // Reads every XML element as text so a wrong type or empty number does not abort the whole file,
+    // and an absent element stays null (distinct from an empty tag like <ContainerTag></ContainerTag>).
+    [XmlRoot("Config")]
+    public class RawConfig
+    {
+        [XmlElement("Boost_Consumption_Item")] public string BoostItem;
+        [XmlElement("Boost_Time_Increase_Amount_Seconds")] public string BoostTime;
+        [XmlElement("Boost_Multiplier")] public string BoostAmount;
+        [XmlElement("Base_Time_Multiplier")] public string BaseAmount;
+        [XmlElement("Built_Percentage")] public string Built;
+        [XmlElement("ContainerTag")] public string ContainerTag;
+        [XmlElement("Zero_Construction_Time_Blocks_Per_Pass")] public string ZeroTimeBlocksPerPass;
+        [XmlElement("Wait_For_Components_Seconds")] public string WaitForComponents;
+    }
+
     [ProtoContract]
     public class Config
     {
@@ -19,31 +31,202 @@ namespace AutoRepair
         [ProtoMember(2)] [XmlElement("Boost_Time_Increase_Amount_Seconds")] public int boostTime = 600;
         [ProtoMember(3)] [XmlElement("Boost_Multiplier")] public float boostAmount = 1.5f;
         [ProtoMember(4)] [XmlElement("Base_Time_Multiplier")] public float baseAmount = 1.1f;
-        [ProtoMember(5)] [XmlElement("Built_Percentage")] public float built;
+        [ProtoMember(5)] [XmlElement("Built_Percentage")] public float built = 0f;
         [ProtoMember(6)] [XmlElement("ContainerTag")] public string containerTag = "[mnm]";
         [ProtoMember(7)] [XmlElement("Zero_Construction_Time_Blocks_Per_Pass")] public int zeroTimeBlocksPerPass = 25;
         // How long a job with nothing it can do waits for components before it ends with Missing_Components. 0 ends at once.
         [ProtoMember(8)] [XmlElement("Wait_For_Components_Seconds")] public int waitForComponents = 1800;
 
+        private enum FieldKind { Int, Float, String }
+
+        private sealed class FieldSpec
+        {
+            public readonly string XmlName;
+            public readonly FieldKind Kind;
+            public readonly float Min;
+            public readonly float Max;
+            public readonly int DefaultInt;
+            public readonly float DefaultFloat;
+            public readonly string DefaultString;
+            public readonly Func<RawConfig, string> GetRaw;
+            public readonly Func<Config, int> GetInt;
+            public readonly Action<Config, int> SetInt;
+            public readonly Func<Config, float> GetFloat;
+            public readonly Action<Config, float> SetFloat;
+            public readonly Func<Config, string> GetString;
+            public readonly Action<Config, string> SetString;
+
+            public FieldSpec(string xmlName, FieldKind kind, float min, float max,
+                int defaultInt, float defaultFloat, string defaultString,
+                Func<RawConfig, string> getRaw,
+                Func<Config, int> getInt, Action<Config, int> setInt,
+                Func<Config, float> getFloat, Action<Config, float> setFloat,
+                Func<Config, string> getString, Action<Config, string> setString)
+            {
+                XmlName = xmlName;
+                Kind = kind;
+                Min = min;
+                Max = max;
+                DefaultInt = defaultInt;
+                DefaultFloat = defaultFloat;
+                DefaultString = defaultString;
+                GetRaw = getRaw;
+                GetInt = getInt;
+                SetInt = setInt;
+                GetFloat = getFloat;
+                SetFloat = setFloat;
+                GetString = getString;
+                SetString = setString;
+            }
+        }
+
+        private static FieldSpec IntField(string name, int min, int max, int def,
+            Func<RawConfig, string> getRaw, Func<Config, int> get, Action<Config, int> set)
+        {
+            return new FieldSpec(name, FieldKind.Int, min, max, def, 0f, null, getRaw, get, set, null, null, null, null);
+        }
+
+        private static FieldSpec FloatField(string name, float min, float max, float def,
+            Func<RawConfig, string> getRaw, Func<Config, float> get, Action<Config, float> set)
+        {
+            return new FieldSpec(name, FieldKind.Float, min, max, 0, def, null, getRaw, null, null, get, set, null, null);
+        }
+
+        private static FieldSpec StringField(string name, string def,
+            Func<RawConfig, string> getRaw, Func<Config, string> get, Action<Config, string> set)
+        {
+            return new FieldSpec(name, FieldKind.String, 0f, 0f, 0, 0f, def, getRaw, null, null, null, null, get, set);
+        }
+
+        // Single source of truth for every Config.xml option: XML name, allowed range and default.
+        private static readonly FieldSpec[] Fields = new FieldSpec[]
+        {
+            StringField("Boost_Consumption_Item", "MyObjectBuilder_Component/ZoneChip",
+                r => r.BoostItem, c => c.boostItem, (c, v) => c.boostItem = v),
+            IntField("Boost_Time_Increase_Amount_Seconds", 0, 86400, 600,
+                r => r.BoostTime, c => c.boostTime, (c, v) => c.boostTime = v),
+            FloatField("Boost_Multiplier", 1f, 100f, 1.5f,
+                r => r.BoostAmount, c => c.boostAmount, (c, v) => c.boostAmount = v),
+            FloatField("Base_Time_Multiplier", 0.01f, 100f, 1.1f,
+                r => r.BaseAmount, c => c.baseAmount, (c, v) => c.baseAmount = v),
+            FloatField("Built_Percentage", 0f, 1f, 0f,
+                r => r.Built, c => c.built, (c, v) => c.built = v),
+            StringField("ContainerTag", "[mnm]",
+                r => r.ContainerTag, c => c.containerTag, (c, v) => c.containerTag = v),
+            IntField("Zero_Construction_Time_Blocks_Per_Pass", 1, 100, 25,
+                r => r.ZeroTimeBlocksPerPass, c => c.zeroTimeBlocksPerPass, (c, v) => c.zeroTimeBlocksPerPass = v),
+            IntField("Wait_For_Components_Seconds", 0, 86400, 1800,
+                r => r.WaitForComponents, c => c.waitForComponents, (c, v) => c.waitForComponents = v),
+        };
+
         public Config()
         {
         }
 
-        // Keeps values that would break the timers or the build loop in a safe range.
-        public void Clamp()
+        // Keeps every value in its table range. Server passes log=true; clients pass false and stay silent.
+        public void Clamp(bool log = false)
         {
-            if (boostAmount < 0.1f) boostAmount = 1f;
-            if (baseAmount < 0.01f) baseAmount = 0.01f;
-            if (boostTime < 0) boostTime = 0;
-            if (zeroTimeBlocksPerPass < 1) zeroTimeBlocksPerPass = 1;
-            if (zeroTimeBlocksPerPass > 100) zeroTimeBlocksPerPass = 100;
-            if (waitForComponents < 0) waitForComponents = 0;
-            if (boostItem == null) boostItem = "";
+            for (int i = 0; i < Fields.Length; i++)
+            {
+                FieldSpec spec = Fields[i];
+                if (spec.Kind == FieldKind.Int)
+                {
+                    int val = spec.GetInt(this);
+                    int min = (int)spec.Min;
+                    int max = (int)spec.Max;
+                    int clamped = val < min ? min : (val > max ? max : val);
+                    if (clamped != val)
+                    {
+                        spec.SetInt(this, clamped);
+                        if (log)
+                            LogFix(spec.XmlName, val.ToString(CultureInfo.InvariantCulture), clamped.ToString(CultureInfo.InvariantCulture));
+                    }
+                }
+                else if (spec.Kind == FieldKind.Float)
+                {
+                    float val = spec.GetFloat(this);
+                    float clamped;
+                    if (float.IsNaN(val))
+                        clamped = spec.DefaultFloat;
+                    else if (val < spec.Min)
+                        clamped = spec.Min;
+                    else if (val > spec.Max)
+                        clamped = spec.Max;
+                    else
+                        clamped = val;
+
+                    if (float.IsNaN(val) || clamped != val)
+                    {
+                        spec.SetFloat(this, clamped);
+                        if (log)
+                            LogFix(spec.XmlName, val.ToString(CultureInfo.InvariantCulture), clamped.ToString(CultureInfo.InvariantCulture));
+                    }
+                }
+                else
+                {
+                    if (spec.GetString(this) == null)
+                        spec.SetString(this, "");
+                }
+            }
+        }
+
+        private static void LogFix(string xmlName, string readValue, string usedValue)
+        {
+            MyLog.Default.WriteLineAndConsole($"M&M Config.xml: {xmlName} was {readValue}, using {usedValue}");
+        }
+
+        private void ApplyRaw(RawConfig raw, List<string> missing)
+        {
+            for (int i = 0; i < Fields.Length; i++)
+            {
+                FieldSpec spec = Fields[i];
+                string rawVal = spec.GetRaw(raw);
+                if (rawVal == null)
+                {
+                    missing.Add(spec.XmlName);
+                    continue;
+                }
+
+                if (spec.Kind == FieldKind.Int)
+                {
+                    int parsed;
+                    if (int.TryParse(rawVal.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed))
+                        spec.SetInt(this, parsed);
+                    else
+                    {
+                        spec.SetInt(this, spec.DefaultInt);
+                        LogFix(spec.XmlName, FormatRaw(rawVal), spec.DefaultInt.ToString(CultureInfo.InvariantCulture));
+                    }
+                }
+                else if (spec.Kind == FieldKind.Float)
+                {
+                    float parsed;
+                    if (float.TryParse(rawVal.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out parsed))
+                        spec.SetFloat(this, parsed);
+                    else
+                    {
+                        spec.SetFloat(this, spec.DefaultFloat);
+                        LogFix(spec.XmlName, FormatRaw(rawVal), spec.DefaultFloat.ToString(CultureInfo.InvariantCulture));
+                    }
+                }
+                else
+                {
+                    spec.SetString(this, rawVal);
+                }
+            }
+        }
+
+        private static string FormatRaw(string rawVal)
+        {
+            string trimmed = rawVal.Trim();
+            return trimmed.Length == 0 ? "(empty)" : trimmed;
         }
 
         public static Config LoadConfig()
         {
             Config config = new Config();
+            List<string> missing = new List<string>();
+            bool writeFile = false;
             try
             {
                 if (MyAPIGateway.Utilities.FileExistsInWorldStorage("Config.xml", typeof(Config)))
@@ -53,33 +236,51 @@ namespace AutoRepair
                     {
                         text = reader.ReadToEnd();
                     }
-                    config = MyAPIGateway.Utilities.SerializeFromXML<Config>(text) ?? new Config();
 
-                    // A file from an older version lacks the newer settings: write it back with them, values kept.
-                    if (!text.Contains("Wait_For_Components_Seconds"))
+                    RawConfig raw = MyAPIGateway.Utilities.SerializeFromXML<RawConfig>(text);
+                    if (raw != null)
+                        config.ApplyRaw(raw, missing);
+                    else
                     {
-                        using (var writer = MyAPIGateway.Utilities.WriteFileInWorldStorage("Config.xml", typeof(Config)))
-                        {
-                            writer.Write(MyAPIGateway.Utilities.SerializeToXML<Config>(config));
-                        }
+                        for (int i = 0; i < Fields.Length; i++)
+                            missing.Add(Fields[i].XmlName);
+                    }
+
+                    if (missing.Count > 0)
+                    {
+                        MyLog.Default.WriteLineAndConsole($"M&M Config.xml: missing option(s) {string.Join(", ", missing)}; added with defaults");
+                        writeFile = true;
                     }
                 }
                 else
+                {
+                    writeFile = true;
+                }
+            }
+            catch (Exception ex)
+            {
+                MyLog.Default.WriteLineAndConsole($"M&M Config.xml could not be read, using defaults: {ex.Message}");
+                config = new Config();
+                writeFile = false;
+            }
+
+            config.Clamp(true);
+            if (writeFile)
+            {
+                try
                 {
                     using (var writer = MyAPIGateway.Utilities.WriteFileInWorldStorage("Config.xml", typeof(Config)))
                     {
                         writer.Write(MyAPIGateway.Utilities.SerializeToXML<Config>(config));
                     }
                 }
-            }
-            catch (Exception ex)
-            {
-                MyLog.Default.WriteLineAndConsole($"M&M Config.xml could not be read, using defaults: {ex}");
-                config = new Config();
+                catch (Exception ex)
+                {
+                    MyLog.Default.WriteLineAndConsole($"M&M Config.xml could not be written: {ex.Message}");
+                }
             }
 
-            config.Clamp();
-            Session.Instance.SetToken(config.boostItem);
+            Session.Instance.SetToken(config.boostItem, true);
             return config;
         }
     }
