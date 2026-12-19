@@ -235,6 +235,36 @@ namespace AutoRepair
             }
         }
 
+        // Server, each tick while a job runs: a slice of the block collect, outside the work budget.
+        public void RunCollect()
+        {
+            try
+            {
+                if (IsJobRunning && Projector.IsWorking && !IsFrozen)
+                    myJob.RunCollect();
+            }
+            catch (Exception ex)
+            {
+                MyLog.Default.WriteLineAndConsole($"M&M RunCollect exception: {ex}");
+            }
+        }
+
+        // Server, each tick while a job runs: this M&M's share of the session's work budget. Returns what it spent.
+        public int RunSteps(int budget)
+        {
+            try
+            {
+                if (!IsJobRunning || !Projector.IsWorking || IsFrozen)
+                    return 0;
+                return myJob.RunSteps(budget);
+            }
+            catch (Exception ex)
+            {
+                MyLog.Default.WriteLineAndConsole($"M&M RunSteps exception: {ex}");
+                return budget;
+            }
+        }
+
         // Torch Concealment marks concealed grids with entity flag 4 (ConcealGroup.Conceal); other freezes stall the 100-tick.
         private const EntityFlags ConcealedFlag = (EntityFlags)4;
         private const int FrozenAfterFrames = 300;

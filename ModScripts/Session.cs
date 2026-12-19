@@ -31,10 +31,14 @@ namespace AutoRepair
         private int viewPingTicks;
         private const int ViewPingFrames = 60;
 
-        // Server: only M&Ms with a running job are here; an idle one costs nothing. Each runs its second on its own tick of the 60.
+        // Server: only M&Ms with a running job are here; an idle one costs nothing. Each runs its second on its own tick of the
+        // 60, and all of them share one work budget per tick (Work_Per_Tick).
         private List<Logic> working = new List<Logic>();
         private int secondTick;
         private int nextLoopTick;
+        private int nextWorker;
+        // The work spent in the last tick.
+        public int TickWork;
 
         // Idle M&Ms whose start state is worked out on the next tick. Ownership events may come off the game thread.
         private List<Logic> pendingChecks = new List<Logic>();
@@ -164,6 +168,7 @@ namespace AutoRepair
         {
             int tick = secondTick;
             secondTick = (secondTick + 1) % 60;
+            TickWork = 0;
 
             for (int i = working.Count - 1; i >= 0; i--)
             {
@@ -183,6 +188,25 @@ namespace AutoRepair
             {
                 if (working[i].LoopTick == tick)
                     working[i].RunSecond();
+            }
+
+            for (int i = 0; i < count; i++)
+                working[i].RunCollect();
+
+            // One budget for all of them; the first M&M it did not reach goes first next tick.
+            int budget = config.workPerTick;
+            int start = nextWorker < count ? nextWorker : 0;
+            for (int n = 0; n < count; n++)
+            {
+                int i = (start + n) % count;
+                if (budget <= 0)
+                {
+                    nextWorker = i;
+                    break;
+                }
+                int spent = working[i].RunSteps(budget);
+                budget -= spent;
+                TickWork += spent;
             }
         }
 
