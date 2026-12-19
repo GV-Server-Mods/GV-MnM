@@ -23,8 +23,6 @@ namespace AutoRepair
         private int myOverLimitBuilds => myJob.myOverLimitBuilds;
         private string mySkippedDlcText => myJob.mySkippedDlcText;
 
-        public bool myControlPanelOnOpenUpdate;
-        private int myConstructionCompleteETC;
         private StringBuilder myDetailBuilder = new StringBuilder();
         public string myDetailInfo;
         public string DetailInfo
@@ -48,7 +46,7 @@ namespace AutoRepair
         {
             myDetailBuilder.Clear();
 
-            myDetailBuilder.AppendLine($"\n M&M Info w/{MGPAdapter.LogVersionShort()} :");
+            myDetailBuilder.AppendLine("\n M&M Info");
 
             if (!settings.Enabled)
             {
@@ -73,26 +71,22 @@ namespace AutoRepair
                     myDetailBuilder.AppendLine("Status: Starting ...");
                 else if (settings.Activated && !myHasCompletedConstruction)
                 {
-                    // The block being worked on counts as remaining until it is done.
-                    int remaining = myBlockSource.RemainingBlocks + (myActiveBlock != null ? 1 : 0);
-                    myDetailBuilder.AppendLine($"Status: Constructing {remaining}/{myBlockSource.TotalBlocks}");
-                    myDetailBuilder.AppendLine($"   ETC: {TimeSpan.FromSeconds(myConstructionCompleteETC)}");
+                    myDetailBuilder.AppendLine("Status: Constructing");
+                    AppendProgress();
 
                     if (myWaitSeconds >= 0)
                     {
                         int left = Math.Max(0, Session.Instance.config.waitForComponents - myWaitSeconds);
-                        myDetailBuilder.AppendLine($"Waiting for components: {TimeSpan.FromSeconds(left)} left");
-                        if (!string.IsNullOrEmpty(myWaitSummary))
-                            myDetailBuilder.AppendLine($"   {myWaitSummary}");
+                        myDetailBuilder.AppendLine(string.IsNullOrEmpty(myWaitSummary) ? "Waiting for components" : $"Waiting: {myWaitSummary}");
+                        myDetailBuilder.AppendLine($"   Stops in {TimeSpan.FromSeconds(left)} unless it arrives");
                     }
                     else
                     {
+                        myDetailBuilder.AppendLine($"   ETA: {TimeSpan.FromSeconds(myJob.EtaSeconds)}");
                         if (myActiveBlock != null && myActiveBlock.IsValid())
                             myDetailBuilder.AppendLine($"Block: {myActiveBlock.myBlockToConstruct.myBlock.BlockDefinition.DisplayNameText}");
                         else
                             myDetailBuilder.AppendLine("Searching ...");
-
-                        myDetailBuilder.AppendLine($"   ETC: {TimeSpan.FromSeconds(settings.BuildTimer)}");
                     }
                 }
                 else if (!settings.Activated && results == RepairErrors.None)
@@ -112,16 +106,16 @@ namespace AutoRepair
                         ? "   Job Result: No containers on this grid"
                         : $"   Job Result: No containers tagged {tag}. Add {tag} to a container's name.");
                 else if (results == RepairErrors.Completed && failed)
-                    myDetailBuilder.AppendLine($"   Job Result: {FailedBlocksText()}");
+                    myDetailBuilder.AppendLine($"   Job Result: Stopped: {myJob.FailedBlocksText()}");
                 else if (results != RepairErrors.None && results == myJob.myStoppedBy)
-                    myDetailBuilder.AppendLine($"   Job Result: {StoppedText(results)}");
+                    myDetailBuilder.AppendLine($"   Job Result: Stopped: {Job.StoppedText(results)}");
                 else if (results != RepairErrors.None && results != RepairErrors.Building_Needs_MGP)
                 {
                     myDetailBuilder.AppendLine($"   Job Result:{results}");
                     if (results == RepairErrors.Missing_Components && !string.IsNullOrEmpty(myWaitSummary))
                         myDetailBuilder.AppendLine($"   {myWaitSummary}");
                     if (results == RepairErrors.Missing_Components && failed)
-                        myDetailBuilder.AppendLine($"   {FailedBlocksText()}");
+                        myDetailBuilder.AppendLine($"   Stopped: {myJob.FailedBlocksText()}");
                 }
 
                 if (!string.IsNullOrEmpty(mySkippedDlcText))
@@ -139,33 +133,15 @@ namespace AutoRepair
             DetailInfo = myDetailBuilder.ToString();
         }
 
-        private string FailedBlocksText()
+        private void AppendProgress()
         {
-            string built = myFailedBuilds == 1 ? "1 block" : $"{myFailedBuilds} blocks";
-            string repaired = myFailedRepairs == 1 ? "1 block" : $"{myFailedRepairs} blocks";
+            int total = myJob.TotalCount;
+            if (total <= 0)
+                return;
 
-            if (myFailedRepairs == 0)
-                return $"Stopped: {built} could not be built";
-            if (myFailedBuilds == 0)
-                return $"Stopped: {repaired} could not be repaired";
-            return $"Stopped: {built} could not be built, {repaired} could not be repaired";
-        }
-
-        private static string StoppedText(RepairErrors reason)
-        {
-            switch (reason)
-            {
-                case RepairErrors.Projector_Needs_Owner:
-                    return "Stopped: the projector or its grid has no owner";
-                case RepairErrors.Not_Majority_Owner_Of_Grid:
-                    return "Stopped: the projector's owner no longer leads this grid";
-                case RepairErrors.Speed_Must_Be_Under_2_m_s:
-                    return "Stopped: the grid moved faster than 2 m/s";
-                case RepairErrors.Projector_Not_Working:
-                    return $"Stopped: the projector was not working for {TimeSpan.FromSeconds(Session.Instance.config.waitForComponents)}";
-                default:
-                    return $"Stopped: {reason.ToString().Replace('_', ' ')}";
-            }
+            int done = Math.Min(myJob.DoneCount, total);
+            string verb = myBlockSource.IsBuilding ? (myBlockSource.IsRepairing ? "Done" : "Built") : "Repaired";
+            myDetailBuilder.AppendLine($"   {verb} {done} of {total} ({done * 100 / total}%)");
         }
 
         private void CustomInfo(IMyTerminalBlock block, StringBuilder builder)
@@ -179,7 +155,6 @@ namespace AutoRepair
         {
             bool isNew = !myViewers.ContainsKey(steamId);
             myViewers[steamId] = MyAPIGateway.Session.GameplayFrameCounter;
-            myControlPanelOnOpenUpdate = true;
             if (isNew && myDetailInfo != null)
                 Comms.SendPacked(Comms.PackDetailInfo(myDetailInfo, Projector.EntityId), steamId);
         }

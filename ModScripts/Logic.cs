@@ -232,11 +232,6 @@ namespace AutoRepair
                     RepairErrors problem = RunningJobProblem();
                     if (problem != RepairErrors.None)
                         myJob.Stop(problem);
-                    else if (myControlPanelOnOpenUpdate && myBlockSource != null)
-                    {
-                        myConstructionCompleteETC = myBlockSource.GetBlockBuildTimeTotal();
-                        myControlPanelOnOpenUpdate = false;
-                    }
                 }
                 else
                 {

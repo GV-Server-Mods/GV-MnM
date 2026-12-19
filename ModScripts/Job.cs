@@ -52,6 +52,9 @@ namespace AutoRepair
         public int myWaitSeconds = -1;
         private const int WaitRecheckSeconds = 5;
         public string myWaitSummary;
+        // The component cargo is most short of ("Steel Plate x340"), for the message to the owner.
+        private string myWaitNeed;
+        private bool myWaitNoticeSent;
         private Dictionary<string, int> myWaitComponents = new Dictionary<string, int>();
         private Dictionary<string, int> myWaitNeeded = new Dictionary<string, int>();
         private List<KeyValuePair<string, int>> myWaitSorted = new List<KeyValuePair<string, int>>();
@@ -80,6 +83,17 @@ namespace AutoRepair
         // Kept for the one log line written when a job ends.
         private int myBuiltCount;
         private int myRepairedCount;
+        // Blocks done before the latest collect, so the total on the panel keeps them after a split or merge.
+        private int myDoneBeforeCollect;
+
+        public int DoneCount { get { return myBuiltCount + myRepairedCount; } }
+        public int TotalCount { get { return myDoneBeforeCollect + (myBlockSource != null ? myBlockSource.TotalBlocks : 0); } }
+
+        // Seconds left in the job: the queue, the block being worked on and the start delay.
+        public int EtaSeconds
+        {
+            get { return myBlockSource == null ? 0 : (int)Math.Ceiling(myBlockSource.QueueSeconds + Math.Max(0f, myTimeLeft)); }
+        }
         private FailReasonType myLastProblem;
         private const int DentSweepBlocksPerPass = 500;
         public RepairErrors myStoppedBy;
@@ -197,6 +211,11 @@ namespace AutoRepair
                             myWaitLogged = null;
                         }
                         UpdateWaitSummary();
+                        if (!myWaitNoticeSent)
+                        {
+                            myWaitNoticeSent = true;
+                            TellOwner(myWaitNeed != null ? $"waiting for {myWaitNeed}" : "waiting, some blocks can't be built yet");
+                        }
                         return;
                     }
                 }
@@ -281,11 +300,75 @@ namespace AutoRepair
             myStoppedBy = RepairErrors.None;
             results = result;
             LogJobEnd();
+            TellOwner(EndText(result));
             ConstructionReset();
 
             // Activate lights up again at once rather than at the next 100-tick check.
             myCanConstruct = CanConstruct();
             UpdateStartState();
+        }
+
+        private string EndText(RepairErrors result)
+        {
+            if (result == RepairErrors.Completed)
+            {
+                if (myFailedBuilds + myFailedRepairs > 0)
+                    return "stopped: " + FailedBlocksText();
+
+                var done = new List<string>();
+                if (myBuiltCount > 0)
+                    done.Add($"built {myBuiltCount}");
+                if (myRepairedCount > 0)
+                    done.Add($"repaired {myRepairedCount}");
+                if (myOverLimitBuilds > 0)
+                    done.Add($"{myOverLimitBuilds} over a block or PCU limit");
+                return done.Count == 0 ? "finished, nothing needed doing" : $"finished ({string.Join(", ", done)})";
+            }
+
+            if (result == RepairErrors.Missing_Components)
+                return myWaitNeed != null ? $"stopped: ran out of components, still needs {myWaitNeed}" : "stopped: ran out of components";
+
+            return "stopped: " + StoppedText(result);
+        }
+
+        // One chat line to the projector's owner if they are online and Notify_Owner is on.
+        private void TellOwner(string state)
+        {
+            if (!Session.Instance.config.NotifyOwner)
+                return;
+
+            ulong steamId = Comms.OnlineSteamId(Projector.OwnerId);
+            if (steamId != 0)
+                Comms.ChatToPlayer(steamId, $"M&M on {Projector.CubeGrid.CustomName}: {state}");
+        }
+
+        public string FailedBlocksText()
+        {
+            string built = myFailedBuilds == 1 ? "1 block" : $"{myFailedBuilds} blocks";
+            string repaired = myFailedRepairs == 1 ? "1 block" : $"{myFailedRepairs} blocks";
+
+            if (myFailedRepairs == 0)
+                return $"{built} could not be built";
+            if (myFailedBuilds == 0)
+                return $"{repaired} could not be repaired";
+            return $"{built} could not be built, {repaired} could not be repaired";
+        }
+
+        public static string StoppedText(RepairErrors reason)
+        {
+            switch (reason)
+            {
+                case RepairErrors.Projector_Needs_Owner:
+                    return "the projector or its grid has no owner";
+                case RepairErrors.Not_Majority_Owner_Of_Grid:
+                    return "the projector's owner no longer leads this grid";
+                case RepairErrors.Speed_Must_Be_Under_2_m_s:
+                    return "the grid moved faster than 2 m/s";
+                case RepairErrors.Projector_Not_Working:
+                    return $"the projector was not working for {TimeSpan.FromSeconds(Session.Instance.config.waitForComponents)}";
+                default:
+                    return reason.ToString().Replace('_', ' ');
+            }
         }
 
         // A split or merge (a damaged piece breaking off, a ship docking) changes what the job covers: collect again.
@@ -313,6 +396,7 @@ namespace AutoRepair
                 myWaitSummary = null;
             }
 
+            myDoneBeforeCollect = DoneCount;
             myBlockSource.CollectBlocks();
             mySkippedDlcText = myBlockSource.SkippedDlcText;
             NoteProjection();
@@ -374,13 +458,14 @@ namespace AutoRepair
             }
         }
 
-        // What the job waits for, shown on the panel: each component cargo is short of, up to three. The log line also gives
-        // what cargo holds against what the remaining blocks still need, so a short count is not read as the whole need
-        // (hub #790, a turret 7 plates short with 233 in cargo read as "needs 7").
+        // What the job waits for, shown on the panel: the component cargo is most short of with the blocks that need it, then
+        // up to two more. The log line also gives what cargo holds against what the remaining blocks still need, so a short
+        // count is not read as the whole need (a turret 7 plates short with 233 in cargo read as "needs 7").
         private void UpdateWaitSummary()
         {
             int blocks = myBlockSource.RemainingBlocks;
             myWaitComponents.Clear();
+            myWaitNeed = null;
 
             // Creative takes nothing from cargo, so only blocked blocks make it wait.
             if (!MyAPIGateway.Session.CreativeMode)
@@ -417,12 +502,14 @@ namespace AutoRepair
                 int needed;
                 myWaitNeeded.TryGetValue(myWaitSorted[i].Key, out needed);
 
-                if (i < shown)
+                if (i == 0)
                 {
-                    if (i > 0)
-                        myWaitBuilder.Append("\n   ");
-                    myWaitBuilder.Append("Still short: ").Append(shortBy).Append(' ').Append(name);
+                    myWaitNeed = $"{name} x{shortBy}";
+                    int needing = myBlockSource.CountBlocksNeeding(myWaitSorted[0].Key);
+                    myWaitBuilder.Append(needing == 1 ? "1 block needs " : needing + " blocks need ").Append(myWaitNeed);
                 }
+                else if (i < shown)
+                    myWaitBuilder.Append("\n   Also short: ").Append(name).Append(" x").Append(shortBy);
 
                 if (i > 0)
                     myWaitLogBuilder.Append("; ");
@@ -432,7 +519,7 @@ namespace AutoRepair
             if (myWaitSorted.Count > shown)
             {
                 int more = myWaitSorted.Count - shown;
-                myWaitBuilder.Append("\n   Still short of ").Append(more).Append(more == 1 ? " more component" : " more components");
+                myWaitBuilder.Append("\n   Short of ").Append(more).Append(more == 1 ? " more component" : " more components");
             }
             myWaitSummary = myWaitBuilder.ToString();
 
@@ -652,8 +739,11 @@ namespace AutoRepair
             myOverLimitBuilds = 0;
             myBuiltCount = 0;
             myRepairedCount = 0;
+            myDoneBeforeCollect = 0;
             myLastProblem = FailReasonType.None;
             myWaitSummary = null;
+            myWaitNeed = null;
+            myWaitNoticeSent = false;
 
             // Build_Mode picks both for the whole job (BuildPath.cs). With no builder the job repairs only.
             myReader = BuildPath.Reader;
