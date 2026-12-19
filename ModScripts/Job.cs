@@ -111,7 +111,10 @@ namespace AutoRepair
                 return;
 
             if (myGridChanged)
-                RebuildQueue();
+                RebuildQueue(false);
+
+            if (myBlockSource.IsBuilding)
+                WatchProjection();
 
             // A repair block ground away or destroyed during its timer is dropped at once.
             if (myActiveBlock != null && myActiveBlock.IsValid() &&
@@ -269,17 +272,59 @@ namespace AutoRepair
             UpdateStartState();
         }
 
-        // A split or merge (a damaged piece breaking off, a ship docking) changes what the job covers: collect again.
-        private void RebuildQueue()
+        // Collect again: after a split or merge (a damaged piece breaking off, a ship docking), a pause, or a projection that
+        // changed. The time already spent on the active block counts toward the next one, and a start delay still running
+        // keeps running. A new blueprint is a new job: its counters start again.
+        private void RebuildQueue(bool newBlueprint)
         {
             myGridChanged = false;
             ConstructionCallbackRegistration(true);
+
+            if (myActiveBlock != null)
+                myTimeLeft = Math.Min(0f, myTimeLeft - myActiveBlock.myBuildTime);
             myActiveBlock = null;
-            myTimeLeft = 0;
-            myWaitSeconds = -1;
+
+            if (newBlueprint)
+            {
+                MyLog.Default.WriteLineAndConsole($"M&M job on '{Projector.CubeGrid.CustomName}' has a new blueprint, collecting again: built {myBuiltCount}, repaired {myRepairedCount}, dropped {myFailedBuilds + myFailedRepairs} so far");
+                myFailedBuilds = 0;
+                myFailedRepairs = 0;
+                myBuiltCount = 0;
+                myRepairedCount = 0;
+                myLastProblem = FailReasonType.None;
+                myWaitSeconds = -1;
+                myWaitSummary = null;
+            }
+
             myBlockSource.CollectBlocks();
             mySkippedDlcText = myBlockSource.SkippedDlcText;
+            NoteProjection();
+            SyncBuildTimer();
         }
+
+        // The projected grid the queue was collected from. The game makes a new one for a new blueprint and each time the
+        // projector starts working again, and drops it when the projection is removed. Unknown after a pause (or a collect
+        // with no projection yet): the next projection seen is the same blueprint coming back.
+        private IMyCubeGrid myCollectedProjection;
+        private bool myProjectionKnown;
+
+        private void NoteProjection()
+        {
+            myCollectedProjection = Projector.ProjectedGrid;
+            if (myCollectedProjection != null)
+                myProjectionKnown = true;
+        }
+
+        // C4: a blueprint loaded or removed while the job runs. Checked once a second; a reference compare.
+        private void WatchProjection()
+        {
+            IMyCubeGrid projection = Projector.ProjectedGrid;
+            if (projection == myCollectedProjection)
+                return;
+
+            RebuildQueue(projection != null && myProjectionKnown);
+        }
+
 
         // What the job waits for, shown on the panel: each component cargo is short of, up to three. The log line also gives
         // what cargo holds against what the remaining blocks still need, so a short count is not read as the whole need
@@ -568,6 +613,8 @@ namespace AutoRepair
 
             myBlockSource.CollectBlocks();
             mySkippedDlcText = myBlockSource.SkippedDlcText;
+            myProjectionKnown = false;
+            NoteProjection();
 
             myHasRunConstructionInit = true;
 
@@ -591,6 +638,8 @@ namespace AutoRepair
 
             myWaitSeconds = -1;
             myGridChanged = false;
+            myCollectedProjection = null;
+            myProjectionKnown = false;
 
             if (doResetActivated)
             {
