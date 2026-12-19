@@ -223,6 +223,13 @@ namespace AutoRepair
                     SaveSettingsSafe();
                 }
 
+                myJob.RollWork();
+                if (myJob.IsAdminPaused)
+                {
+                    SetDetailInfo();
+                    return;
+                }
+
                 bool frozen = IsFrozen;
                 if (!Projector.IsWorking || frozen)
                 {

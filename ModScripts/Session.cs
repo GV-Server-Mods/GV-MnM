@@ -39,6 +39,8 @@ namespace AutoRepair
         private int nextWorker;
         // The work spent in the last tick.
         public int TickWork;
+        // Game-update warning: written once per server session (Job.NoteRefusedBuild).
+        public bool UpdateWarningLogged;
 
         // Idle M&Ms whose start state is worked out on the next tick. Ownership events may come off the game thread.
         private List<Logic> pendingChecks = new List<Logic>();
@@ -89,6 +91,7 @@ namespace AutoRepair
             Instance = this;
             MyAPIGateway.Multiplayer.RegisterSecureMessageHandler(6200, Comms.MessageHandler);
             CreateActions();
+            HookAdminChat();
 
             if (MyAPIGateway.Session.IsServer)
             {
@@ -303,6 +306,7 @@ namespace AutoRepair
         {
             Instance = null;
             RemoveActions();
+            UnhookAdminChat();
             MyAPIGateway.Multiplayer.UnregisterSecureMessageHandler(6200, Comms.MessageHandler);
             if (MyAPIGateway.Session?.Factions != null)
                 MyAPIGateway.Session.Factions.FactionStateChanged -= OnFactionStateChanged;

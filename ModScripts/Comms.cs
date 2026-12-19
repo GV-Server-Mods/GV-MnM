@@ -32,7 +32,8 @@ namespace AutoRepair
         SendToAssembler,
         BuyBoost,
         Notify,
-        Chat
+        Chat,
+        Admin
     }
 
     [ProtoContract]
@@ -199,6 +200,12 @@ namespace AutoRepair
             MyAPIGateway.Multiplayer.SendMessageTo(ChannelId, Pack(DataType.Chat, new ObjectContainer() { text = text }), steamId);
         }
 
+        // The text of a /mnm chat command, typed on this client.
+        public static void SendAdminCommand(string text)
+        {
+            MyAPIGateway.Multiplayer.SendMessageToServer(ChannelId, Pack(DataType.Admin, new ObjectContainer() { text = text }));
+        }
+
         private static List<IMyPlayer> ourPlayerScratch = new List<IMyPlayer>();
 
         // The Steam id of this identity's player if they are online, else 0.
@@ -314,6 +321,10 @@ namespace AutoRepair
 
                 case DataType.SendToAssembler:
                     QueueInAssembler(packet, sender);
+                    return;
+
+                case DataType.Admin:
+                    Session.Instance.RunAdminCommand(packet.text, sender);
                     return;
             }
         }
