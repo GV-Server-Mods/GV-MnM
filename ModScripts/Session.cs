@@ -93,6 +93,7 @@ namespace AutoRepair
             {
                 config = Config.LoadConfig();
                 MyAPIGateway.Session.Factions.FactionStateChanged += OnFactionStateChanged;
+                StartCombatWatch();
             }
             else
                 Comms.RequestConfig();
@@ -112,6 +113,7 @@ namespace AutoRepair
                 {
                     RunStartChecks();
                     RunWorking();
+                    PruneDamaged();
                 }
 
                 if (colorJobs.Count > 0)

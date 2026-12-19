@@ -67,6 +67,11 @@ namespace AutoRepair
                 }
                 else if (!Projector.IsWorking)
                     myDetailBuilder.AppendLine("Status: Projector not working");
+                else if (settings.Activated && myJob.IsLockedOut)
+                {
+                    myDetailBuilder.AppendLine("Status: Paused: grid under attack");
+                    myDetailBuilder.AppendLine($"   Work resumes in {myJob.LockoutSeconds} s");
+                }
                 else if (settings.Activated && myJob.IsStarting)
                     myDetailBuilder.AppendLine("Status: Starting ...");
                 else if (settings.Activated && !myHasCompletedConstruction)

@@ -162,7 +162,10 @@ namespace AutoRepair
                 Session.Instance.AddWorking(this);
             }
             else
+            {
                 NeedsUpdate &= ~MyEntityUpdateEnum.EACH_100TH_FRAME;
+                Session.Instance.StartCooldown(this);
+            }
         }
 
         // Server: a setting changed (Comms.SyncSettings). Saved at once; an idle M&M's start state and panel follow next tick,
@@ -228,6 +231,15 @@ namespace AutoRepair
                     return;
                 }
 
+                int lockout = Session.Instance.LockoutSecondsLeft(Projector.CubeGrid);
+                if (lockout > 0)
+                {
+                    myJob.LockOut(lockout);
+                    SetDetailInfo();
+                    return;
+                }
+
+                myJob.ClearLockout();
                 myJob.Resume();
                 myJob.RunJobSecond();
                 SetDetailInfo();
