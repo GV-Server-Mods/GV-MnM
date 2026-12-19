@@ -89,6 +89,7 @@ namespace AutoRepair
             Instance = this;
             MyAPIGateway.Multiplayer.RegisterSecureMessageHandler(6200, Comms.MessageHandler);
             CreateActions();
+            HookAdminChat();
 
             if (MyAPIGateway.Session.IsServer)
             {
@@ -303,6 +304,7 @@ namespace AutoRepair
         {
             Instance = null;
             RemoveActions();
+            UnhookAdminChat();
             MyAPIGateway.Multiplayer.UnregisterSecureMessageHandler(6200, Comms.MessageHandler);
             if (MyAPIGateway.Session?.Factions != null)
                 MyAPIGateway.Session.Factions.FactionStateChanged -= OnFactionStateChanged;

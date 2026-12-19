@@ -170,7 +170,7 @@ namespace AutoRepair
         // Server, each tick while a job runs: the next slice of a collect, so no tick scans a whole grid.
         public void RunCollect()
         {
-            if (myBlockSource == null || !myBlockSource.IsCollecting || IsPaused || IsLockedOut)
+            if (myBlockSource == null || !myBlockSource.IsCollecting || IsPaused || IsLockedOut || IsAdminPaused)
                 return;
 
             if (myBlockSource.CollectStep())
@@ -190,7 +190,7 @@ namespace AutoRepair
         // finished block may take it past aBudget.
         public int RunSteps(int aBudget)
         {
-            if (myStepsLeft <= 0 || !myHasRunConstructionInit || !myCanConstruct || myBlockSource == null || IsPaused || IsLockedOut || myBlockSource.IsCollecting)
+            if (myStepsLeft <= 0 || !myHasRunConstructionInit || !myCanConstruct || myBlockSource == null || IsPaused || IsLockedOut || IsAdminPaused || myBlockSource.IsCollecting)
                 return 0;
 
             int spent = 0;
@@ -236,7 +236,21 @@ namespace AutoRepair
             }
 
             SyncBuildTimer();
+            myWorkThisSecond += spent;
             return spent;
+        }
+
+        // /mnm pauses every job with one session flag (Session.AdminPaused).
+        public bool IsAdminPaused { get { return Session.Instance != null && Session.Instance.AdminPaused; } }
+
+        // Work spent a tick on average over the last second, for /mnm list.
+        public float WorkPerTick { get; private set; }
+        private int myWorkThisSecond;
+
+        public void RollWork()
+        {
+            WorkPerTick = myWorkThisSecond / 60f;
+            myWorkThisSecond = 0;
         }
 
         // The search found nothing to do now. Returns true when the job still has steps this second (the dent sweep).

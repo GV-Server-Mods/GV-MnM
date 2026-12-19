@@ -59,7 +59,9 @@ namespace AutoRepair
                 else
                     myDetailBuilder.AppendLine($" Boost OFF | Remaining: {TimeSpan.FromSeconds(settings.TokenTimer)}");
 
-                if (settings.Activated && myJob.IsPaused)
+                if (settings.Activated && myJob.IsAdminPaused)
+                    myDetailBuilder.AppendLine("Status: Paused by an admin");
+                else if (settings.Activated && myJob.IsPaused)
                 {
                     int left = Math.Max(0, Session.Instance.config.waitForComponents - myJob.myPauseSeconds);
                     myDetailBuilder.AppendLine("Status: Paused: projector not working");
@@ -139,6 +141,28 @@ namespace AutoRepair
                 myDetailBuilder.AppendLine(text);
 
             DetailInfo = myDetailBuilder.ToString();
+        }
+
+        // Server: this M&M's line in /mnm list.
+        public void AppendAdminLine(StringBuilder line, string owner)
+        {
+            string state;
+            if (myJob.IsAdminPaused)
+                state = "paused by an admin";
+            else if (myJob.IsPaused)
+                state = "paused, projector not working";
+            else if (myJob.IsLockedOut)
+                state = "paused, grid under attack";
+            else if (myJob.IsStarting)
+                state = "starting";
+            else if (myWaitSeconds >= 0)
+                state = "waiting for components";
+            else
+                state = "working";
+
+            int left = Math.Max(0, myJob.TotalCount - myJob.DoneCount);
+            line.Append(owner).Append(", ").Append(Projector.CubeGrid.CustomName).Append(": ").Append(state)
+                .Append(", ").Append(left).Append(" blocks left, work ").Append(myJob.WorkPerTick.ToString("0.0")).Append(" a tick");
         }
 
         private void AppendProgress()
