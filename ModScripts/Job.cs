@@ -75,6 +75,8 @@ namespace AutoRepair
         // Blocks dropped after failing twice in the current job.
         public int myFailedBuilds;
         public int myFailedRepairs;
+        // Builds the game refused for a block or PCU limit, listed apart from the failures.
+        public int myOverLimitBuilds;
         // Kept for the one log line written when a job ends.
         private int myBuiltCount;
         private int myRepairedCount;
@@ -244,6 +246,13 @@ namespace AutoRepair
 
             myLastProblem = target.myLastFailReason;
 
+            if (target.myLastFailReason == FailReasonType.OverLimit)
+            {
+                myOverLimitBuilds++;
+                myBlockSource.SetAsideOverLimit(target);
+                return;
+            }
+
             // A repair block destroyed meanwhile is simply gone, not a failure.
             if (target.myConstructType == ConstructType.Repair && target.myBlock.IsDestroyed)
                 return;
@@ -295,6 +304,8 @@ namespace AutoRepair
                 MyLog.Default.WriteLineAndConsole($"M&M job on '{Projector.CubeGrid.CustomName}' has a new blueprint, collecting again: built {myBuiltCount}, repaired {myRepairedCount}, dropped {myFailedBuilds + myFailedRepairs} so far");
                 myFailedBuilds = 0;
                 myFailedRepairs = 0;
+                myOverLimitBuilds = 0;
+                myBlockSource.ForgetOverLimit();
                 myBuiltCount = 0;
                 myRepairedCount = 0;
                 myLastProblem = FailReasonType.None;
@@ -512,8 +523,8 @@ namespace AutoRepair
                 IMySlimBlock built = builtGrid.GetCubeBlock(blockPos);
                 if (built == null || built.BlockDefinition.Id != cubeDef.Id)
                 {
-                    // The game refused it (DLC, PCU or block limit) or a limiter removed it.
-                    target.myLastFailReason = FailReasonType.Blocked;
+                    // The cell was free and the part in cargo, so a limit refused it.
+                    target.myLastFailReason = FailReasonType.OverLimit;
                     return false;
                 }
 
@@ -638,6 +649,7 @@ namespace AutoRepair
             myStoppedBy = RepairErrors.None;
             myFailedBuilds = 0;
             myFailedRepairs = 0;
+            myOverLimitBuilds = 0;
             myBuiltCount = 0;
             myRepairedCount = 0;
             myLastProblem = FailReasonType.None;
@@ -738,7 +750,7 @@ namespace AutoRepair
         private void LogJobEnd()
         {
             string problem = myLastProblem == FailReasonType.None ? "" : $", last problem {myLastProblem}";
-            MyLog.Default.WriteLineAndConsole($"M&M job on '{Projector.CubeGrid.CustomName}' ended {results}: built {myBuiltCount}, repaired {myRepairedCount}, dropped {myFailedBuilds + myFailedRepairs}{problem}");
+            MyLog.Default.WriteLineAndConsole($"M&M job on '{Projector.CubeGrid.CustomName}' ended {results}: built {myBuiltCount}, repaired {myRepairedCount}, dropped {myFailedBuilds + myFailedRepairs}, over a limit {myOverLimitBuilds}{problem}");
         }
     }
 }

@@ -36,6 +36,7 @@ namespace AutoRepair
         Blocked,
         ConvertBuildToRepair,
         ConvertRepairToBuild,
+        OverLimit,
     }
 
     public class ActiveBlock
@@ -122,6 +123,9 @@ namespace AutoRepair
         int GetBlockBuildTimeTotal();
         void GetMissingComponentsAll(Dictionary<string, int> someMissingComponents);
         bool Requeue(BlockToConstruct aBlock, bool countsAsTry);
+        // A build the game refused for a limit stays out of every later collect of this blueprint.
+        void SetAsideOverLimit(BlockToConstruct aBlock);
+        void ForgetOverLimit();
         string SkippedDlcText { get; }
 
     }
@@ -168,6 +172,23 @@ namespace AutoRepair
 
             myFoundBlocks.Enqueue(aBlock);
             return true;
+        }
+
+        private HashSet<CellKey> myOverLimit = new HashSet<CellKey>();
+
+        private static CellKey KeyOf(BlockToConstruct aBlock)
+        {
+            return new CellKey(aBlock.myMGPBlockLocation.HasValue ? aBlock.myMGPBlockLocation.Value.GridIndex : -1, aBlock.myBlock.Min);
+        }
+
+        public void SetAsideOverLimit(BlockToConstruct aBlock)
+        {
+            myOverLimit.Add(KeyOf(aBlock));
+        }
+
+        public void ForgetOverLimit()
+        {
+            myOverLimit.Clear();
         }
 
         // Blocks that need a DLC the projector's owner lacks are set aside before the job starts: the game would refuse them
@@ -439,7 +460,11 @@ namespace AutoRepair
                     myBuildList.Add(myBuildScratch.Dequeue());
                 OrderOutward();
                 for (int i = 0; i < myWalkOrder.Count; i++)
-                    myFoundBlocks.Enqueue(myBuildList[myWalkOrder[i]]);
+                {
+                    BlockToConstruct build = myBuildList[myWalkOrder[i]];
+                    if (myOverLimit.Count == 0 || !myOverLimit.Contains(KeyOf(build)))
+                        myFoundBlocks.Enqueue(build);
+                }
                 myBuildList.Clear();
             }
 
