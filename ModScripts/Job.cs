@@ -158,12 +158,22 @@ namespace AutoRepair
                     {
                         myActiveBlock = myActiveBlockSlot;
                         myWaitSeconds = -1;
+                        myCollectedAgainAtEnd = false;
                         myTimeLeft += myActiveBlock.myBuildTime;
                     }
                     else
                     {
                         // Nothing to work on: no time is banked while waiting.
                         myTimeLeft = 0;
+
+                        // A projection that was not ready when the job collected (MGP still scanning after a restart or a
+                        // pause) would end the job as Completed with nothing built: collect once more before ending.
+                        if (found == RepairErrors.Completed && myBlockSource.IsBuilding && !myCollectedAgainAtEnd)
+                        {
+                            myCollectedAgainAtEnd = true;
+                            RebuildQueue(false);
+                            return;
+                        }
 
                         if (found == RepairErrors.Completed)
                         {
@@ -307,6 +317,7 @@ namespace AutoRepair
         // with no projection yet): the next projection seen is the same blueprint coming back.
         private IMyCubeGrid myCollectedProjection;
         private bool myProjectionKnown;
+        private bool myCollectedAgainAtEnd;
 
         private void NoteProjection()
         {
@@ -677,6 +688,7 @@ namespace AutoRepair
             myGridChanged = false;
             myCollectedProjection = null;
             myProjectionKnown = false;
+            myCollectedAgainAtEnd = false;
             IsPaused = false;
 
             if (doResetActivated)

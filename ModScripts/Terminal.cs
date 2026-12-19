@@ -233,8 +233,13 @@ namespace AutoRepair
                 selectedItems.Add(dummy);
             }
 
+            // The grid has no terminal system for the first seconds after a world loads.
+            var terminalSystem = block.CubeGrid == null ? null : MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(block.CubeGrid);
+            if (terminalSystem == null)
+                return;
+
             assemblerBlocks.Clear();
-            MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(block.CubeGrid).GetBlocksOfType(assemblerBlocks);
+            terminalSystem.GetBlocksOfType(assemblerBlocks);
 
             foreach (var bk in assemblerBlocks)
             {
