@@ -153,6 +153,7 @@ namespace AutoRepair
         // Server: a player has the terminal open. A new viewer gets the current text at once.
         public void AddViewer(ulong steamId)
         {
+            RefreshIdle();
             bool isNew = !myViewers.ContainsKey(steamId);
             myViewers[steamId] = MyAPIGateway.Session.GameplayFrameCounter;
             if (isNew && myDetailInfo != null)

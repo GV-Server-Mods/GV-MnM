@@ -75,11 +75,17 @@ With no builder the M&M repairs only, and the panel and Check Missing Comps say 
 
 - **Settings.** A player's terminal change is a request: the server applies terminal fields only, from players with access to the projector, and sends anyone else the real settings back.
 - **Boost.** The Boost button asks the server to spend a number of `Boost_Consumption_Item` from the projector's grid, from blocks that are not the buyer's enemy. The server takes them and adds `Boost_Time_Increase_Amount_Seconds` for each. Boost time runs down only while a block is being worked on and Enable Boost is on. If `Boost_Consumption_Item` is not a valid physical item, boost is off for the world and the button refuses.
-- **Start state.** The server works out whether a job may start and syncs it (`Logic.StartStateSync`, a `MySync`); every player's Activate button follows it, and the server checks again when the press arrives, telling the player why if it refuses.
+- **Start state.** The server works out whether a job may start and syncs it (`Logic.StartStateSync`, a `MySync`); every player's Activate button follows it, and the server checks again when the press arrives, telling the player why if it refuses. An idle M&M works it out only when something can change it (see [Server load](#server-load)).
 - **Info text** goes only to players with that terminal open.
 - **Color Blocks** recolors on the server, a slice of blocks per tick, skipping blocks already right, for players with access, once per cooldown.
 
-The server writes the settings into the block's mod storage whenever a setting or boost changes (`Logic.SaveNow`), every 10 seconds while a build or boost timer runs (`Logic.RunSecond`), and in `Logic.IsSerialized` when the game calls it (the composite logic skips `IsSerialized` when another mod attaches a second game logic to the projector); the storage component is created at load (`Logic.LoadSettings`), not during a save. Their protobuf field numbers (`Settings.cs`) are what saved blocks hold: never renumber them, and never reuse 10.
+The server writes the settings into the block's mod storage whenever a setting or boost changes (`Logic.SaveNow`), every 10 seconds while a job runs and a build or boost timer is set (`Logic.RunSecond`; the timers only count down during a job), and in `Logic.IsSerialized` when the game calls it (the composite logic skips `IsSerialized` when another mod attaches a second game logic to the projector); the storage component is created at load (`Logic.LoadSettings`), not during a save. Their protobuf field numbers (`Settings.cs`) are what saved blocks hold: never renumber them, and never reuse 10.
+
+## Server load
+
+**Idle M&Ms cost nothing.** A client runs no M&M update at all: it only draws the terminal, and asks the server for the settings at load and again when the terminal opens. On the server only an M&M with a running job (switched on and activated) has a 100-tick update (the speed and ownership check, and the freeze detection) and a place in the session's loop (`Session.RunWorking`); `Logic.UpdateJobRunning` adds both when a job starts and drops them when it ends. Logic components declared with `useEntityUpdate: false` sit in the game's own logic update lists (`MyGameLogic.ChangeUpdate`), so the flag can change at run time even when GVK_Settings adds a second game logic to the projector. An idle M&M works out its start state and panel only on the tick after something that can change them: a setting changed (every server-side change goes through `Comms.SyncSettings`), the projector started or stopped working, the grid's ownership changed, and once a second while a player has its terminal open (the viewer ping, `Logic.AddViewer`; on a host, `Session.PingViewedBlock`). A faction change is seen at the next of those. Activate checks again whatever the state says.
+
+**The loop.** Each M&M in the loop runs its second (`Logic.RunSecond`) on its own tick of the 60, given when it joins.
 
 ## Config
 
@@ -104,10 +110,10 @@ Out-of-range values clamp to the nearest limit; `NaN`, empty numbers and wrong t
 
 All in `ModScripts/`:
 
-- `Logic.cs`: the block's game logic: load, the 100-tick check, the start rules (ownership worked out on change) and start state, the pause while the projector doesn't work or the grid is concealed, Activate, terminal changes from players, boost purchases, and saving the settings.
+- `Logic.cs`: the block's game logic: load, joining and leaving the session's loop, the 100-tick check while a job runs, the start rules (ownership worked out on change) and start state, the pause while the projector doesn't work or the grid is concealed, Activate, terminal changes from players, boost purchases, and saving the settings.
 - `Job.cs`: one projector's job (class `Job`, owned by `Logic`): the queue, the timers, the component wait, the pause and resume, the watch for a new blueprint, the loop that builds and repairs, and the end-of-job log line.
 - `Panel.cs`: the info text and the players it is sent to (part of `Logic`).
-- `Session.cs`: the session: the once-a-second run of every M&M, the config and boost item, the viewed-terminal ping and Color Blocks.
+- `Session.cs`: the session: the loop over M&Ms with a running job, the start checks of idle ones, the config and boost item, the viewed-terminal ping and Color Blocks.
 - `Terminal.cs`: the terminal controls and what they read and change (part of `Session`).
 - `BuildPath.cs`: the projection readers and builders, and `BuildPath`, which picks them for `Build_Mode`.
 - `BlockHelper.cs` (the block list and its search loop, `BlockSource`, and the MGP agent), `InventoryHelper.cs` (cargo), `Comms.cs` (network), `Config.cs`, `Settings.cs` (saved data) and the `MGP *.cs` API files.

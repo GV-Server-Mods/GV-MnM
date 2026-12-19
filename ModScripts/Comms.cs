@@ -125,8 +125,8 @@ namespace AutoRepair
             if (MyAPIGateway.Session.IsServer)
             {
                 MyAPIGateway.Multiplayer.SendMessageToOthers(ChannelId, data);
-                // Every setting the server changes goes through here: save it to the block's mod storage too.
-                GetLogic(change._blockId ?? 0)?.SaveNow();
+                // Every setting the server changes goes through here: save it, and start or stop the M&M's updates.
+                GetLogic(change._blockId ?? 0)?.OnSettingsChanged();
             }
             else
                 MyAPIGateway.Multiplayer.SendMessageToServer(ChannelId, data);

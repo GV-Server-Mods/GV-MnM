@@ -69,7 +69,6 @@ namespace AutoRepair
         public float myBuiltRatio;
         public List<IMySlimBlock> myBuiltRatioScratchpad = new List<IMySlimBlock>();
 
-        private int mySettingsRequests;
         public InventoryHelper myInventoryHelper = new InventoryHelper();
 
         // Ownership is worked out again only after OnBlockOwnershipChanged, a faction change (Session) or Activate.
@@ -100,12 +99,17 @@ namespace AutoRepair
 
 
 
+        // Server: set by the session while this M&M is in its loop (Session.AddWorking).
+        public bool InLoop;
+        public int LoopTick;
+        // Server: a job runs (Enabled and Activated). Only then does the M&M have a 100-tick update and a place in the loop.
+        public bool IsJobRunning { get; private set; }
+
         public override void Init(MyObjectBuilder_EntityBase objectBuilder)
         {
             base.Init(objectBuilder);
 
             NeedsUpdate |= MyEntityUpdateEnum.BEFORE_NEXT_FRAME;
-            NeedsUpdate |= MyEntityUpdateEnum.EACH_100TH_FRAME;
         }
 
         public override void UpdateOnceBeforeFrame()
@@ -128,15 +132,64 @@ namespace AutoRepair
             {
                 Projector.IsWorkingChanged += CheckIsWorking;
                 settings = LoadSettings();
-                Session.Instance.AddMnM(this);
+                UpdateJobRunning();
+                Session.Instance.QueueStartCheck(this);
             }
             else
             {
-                mySettingsRequests++;
+                // Opening the terminal asks again (Session.CreateControls), so a client needs no update of its own.
                 Comms.RequestSettings(Projector.EntityId);
                 if (StartStateSync != null)
                     StartStateSync.ValueChanged += OnStartStateChanged;
             }
+        }
+
+        // Server: joins or leaves the session's loop and the 100-tick check as a job starts or ends.
+        internal void UpdateJobRunning()
+        {
+            bool running = settings != null && settings.Enabled && settings.Activated;
+            if (running == IsJobRunning)
+                return;
+
+            IsJobRunning = running;
+            if (running)
+            {
+                myLastUpdate100Frame = MyAPIGateway.Session.GameplayFrameCounter;
+                NeedsUpdate |= MyEntityUpdateEnum.EACH_100TH_FRAME;
+                Session.Instance.AddWorking(this);
+            }
+            else
+                NeedsUpdate &= ~MyEntityUpdateEnum.EACH_100TH_FRAME;
+        }
+
+        // Server: a setting changed (Comms.SyncSettings). Saved at once; an idle M&M's start state and panel follow next tick,
+        // after whatever made the change has finished.
+        public void OnSettingsChanged()
+        {
+            SaveNow();
+            UpdateJobRunning();
+            if (!IsJobRunning)
+                Session.Instance.QueueStartCheck(this);
+        }
+
+        // Server: an idle M&M works out whether it may start only when someone looks or something changed, never on a timer.
+        public void RefreshIdle()
+        {
+            if (settings == null || Projector == null || Projector.Closed || IsJobRunning)
+                return;
+
+            if (settings.Enabled && Projector.IsWorking && !settings.Activated)
+            {
+                myCanConstruct = CanConstruct();
+
+                // A start-up check that failed earlier (moving, ownership) clears once it passes, so the panel
+                // shows "Ready To Activate" again. Job results (Completed, Missing_Components) stay on screen.
+                if (myCanConstruct && IsStartCheckError(results))
+                    results = RepairErrors.None;
+            }
+
+            UpdateStartState();
+            SetDetailInfo();
         }
 
         private void OnStartStateChanged(MySync<int, SyncDirection.FromServer> sync)
@@ -152,38 +205,28 @@ namespace AutoRepair
             return !isServer || myCanConstruct;
         }
 
-        // Server, once a second, from the session's loop (each M&M on its own tick of the second).
+        // Server, once a second while a job runs, from the session's loop (each M&M on its own tick of the second).
         public void RunSecond()
         {
             try
             {
                 // The boost and build timers count down on their own; keep the saved copy within SaveIntervalSeconds of them.
-                if (settings != null && (settings.TokenTimer > 0 || settings.BuildTimer > 0) && --mySecondsToSave <= 0)
+                if ((settings.TokenTimer > 0 || settings.BuildTimer > 0) && --mySecondsToSave <= 0)
                 {
                     mySecondsToSave = SaveIntervalSeconds;
                     SaveSettingsSafe();
                 }
 
-                if (settings == null || !settings.Enabled)
-                    return;
-
                 bool frozen = IsFrozen;
                 if (!Projector.IsWorking || frozen)
                 {
-                    if (settings.Activated)
-                    {
-                        myJob.PausedSecond(!frozen);
-                        SetDetailInfo();
-                    }
+                    myJob.PausedSecond(!frozen);
+                    SetDetailInfo();
                     return;
                 }
 
-                if (settings.Activated)
-                {
-                    myJob.Resume();
-                    myJob.RunJobSecond();
-                }
-
+                myJob.Resume();
+                myJob.RunJobSecond();
                 SetDetailInfo();
             }
             catch (Exception ex)
@@ -199,51 +242,18 @@ namespace AutoRepair
         private bool IsFrozen => (Projector.CubeGrid.Flags & ConcealedFlag) != 0 ||
             MyAPIGateway.Session.GameplayFrameCounter - myLastUpdate100Frame > FrozenAfterFrames;
 
+        // Server, only while a job runs: speed has no event, and a missing tick shows a freeze.
         public override void UpdateBeforeSimulation100()
         {
             myLastUpdate100Frame = MyAPIGateway.Session.GameplayFrameCounter;
             try
             {
-                if (settings == null && Projector != null)
-                {
-                    if (isServer)
-                        settings = LoadSettings();
-                    else if (mySettingsRequests < 5)
-                    {
-                        // Projected MnM blocks have no server copy and never get an answer; stop asking after a few tries.
-                        // Opening the terminal asks again (Session.CreateControls).
-                        mySettingsRequests++;
-                        Comms.RequestSettings(Projector.EntityId);
-                    }
-                    return;
-                }
-
-                if (!isServer)
+                if (!IsJobRunning || !Projector.IsWorking)
                     return;
 
-                if (!settings.Enabled || !Projector.IsWorking)
-                {
-                    UpdateStartState();
-                    return;
-                }
-
-                if (settings.Activated)
-                {
-                    RepairErrors problem = RunningJobProblem();
-                    if (problem != RepairErrors.None)
-                        myJob.Stop(problem);
-                }
-                else
-                {
-                    myCanConstruct = CanConstruct();
-
-                    // A start-up check that failed earlier (moving, ownership) clears once it passes, so the panel
-                    // shows "Ready To Activate" again. Job results (Completed, Missing_Components) stay on screen.
-                    if (myCanConstruct && IsStartCheckError(results))
-                        results = RepairErrors.None;
-                }
-
-                UpdateStartState();
+                RepairErrors problem = RunningJobProblem();
+                if (problem != RepairErrors.None)
+                    myJob.Stop(problem);
             }
             catch(Exception ex)
             {
@@ -542,10 +552,12 @@ namespace AutoRepair
             return myOwnershipResult;
         }
 
-        // May be raised off the game thread: only mark it.
+        // May be raised off the game thread: only mark it and queue the check.
         private void OnOwnershipChanged(IMyCubeGrid grid)
         {
             myOwnershipDirty = true;
+            if (!IsJobRunning)
+                Session.Instance?.QueueStartCheck(this);
         }
 
         private RepairErrors WorkOutOwnership(IMyCubeGrid grid)
@@ -587,8 +599,14 @@ namespace AutoRepair
             if (settings == null)
                 return;
 
+            if (!IsJobRunning)
+            {
+                Session.Instance?.QueueStartCheck(this);
+                return;
+            }
+
             // Shows Paused at once; RunSecond counts the pause.
-            if (!Projector.IsWorking && settings.Enabled && settings.Activated)
+            if (!Projector.IsWorking)
                 myJob.PausedSecond(false);
 
             SetDetailInfo();
