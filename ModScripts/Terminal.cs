@@ -272,11 +272,7 @@ namespace AutoRepair
             bool createdBlockSource = false;
             if (logic.myBlockSource == null )
             {
-                if (Logic.MGPAdapter.Available)
-                    logic.myBlockSource = new BlockSourceMGP(logic);
-                else
-                    logic.myBlockSource = new BlockSourceNormal(logic);
-
+                logic.myBlockSource = new BlockSource(logic, BuildPath.Reader);
                 logic.myBlockSource.CollectBlocks();
                 createdBlockSource = true;
             }

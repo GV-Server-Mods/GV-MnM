@@ -85,10 +85,10 @@ namespace AutoRepair
         static private MGPAdapter myMGPAdapter;
         static public MGPAdapter MGPAdapter => myMGPAdapter ?? (myMGPAdapter = new MGPAdapter() );
 
-        // Since the ~2026-11-20 game hotfix the vanilla projector refuses to build for the MnM in survival, so building needs
-        // MGP there; its builder check is for survival only, so creative builds without it. Repairs need neither.
-        // A client can't see the server's MGP, so on a client this follows Allow Building.
-        static public bool BuildPathAvailable => MGPAdapter.Available || MyAPIGateway.Session.CreativeMode;
+        // Whether Build_Mode gives a builder (BuildPath.cs): in Auto, MGP, or the vanilla projector in creative only, since the
+        // ~2026-11-20 game hotfix. Repairs need neither. A client can't see the server's MGP, so on a client this follows
+        // Allow Building.
+        static public bool BuildPathAvailable => BuildPath.Available;
         public bool BuildEnabled => settings.AllowBuild && (BuildPathAvailable || !isServer);
 
 
