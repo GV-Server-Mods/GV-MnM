@@ -21,7 +21,8 @@ namespace AutoRepair
         Projector_Needs_Owner,
         Not_Majority_Owner_Of_Grid,
         Building_Needs_MGP,
-        No_Containers
+        No_Containers,
+        Projector_Not_Working
     }
 
     // The server owns these. The field numbers are what saved blocks hold, so they never change: running jobs and boost time

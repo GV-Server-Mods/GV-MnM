@@ -60,7 +60,15 @@ namespace AutoRepair
                 else
                     myDetailBuilder.AppendLine($" Boost OFF | Remaining: {TimeSpan.FromSeconds(settings.TokenTimer)}");
 
-                if (settings.Activated && myBlockSource == null)
+                if (settings.Activated && myJob.IsPaused)
+                {
+                    int left = Math.Max(0, Session.Instance.config.waitForComponents - myJob.myPauseSeconds);
+                    myDetailBuilder.AppendLine("Status: Paused: projector not working");
+                    myDetailBuilder.AppendLine($"   Stops in {TimeSpan.FromSeconds(left)} unless it works again");
+                }
+                else if (!Projector.IsWorking)
+                    myDetailBuilder.AppendLine("Status: Projector not working");
+                else if (settings.Activated && myBlockSource == null)
                     myDetailBuilder.AppendLine("Status: Starting ...");
                 else if (settings.Activated && !myHasCompletedConstruction)
                 {
@@ -148,6 +156,8 @@ namespace AutoRepair
                     return "Stopped: the projector's owner no longer leads this grid";
                 case RepairErrors.Speed_Must_Be_Under_2_m_s:
                     return "Stopped: the grid moved faster than 2 m/s";
+                case RepairErrors.Projector_Not_Working:
+                    return $"Stopped: the projector was not working for {TimeSpan.FromSeconds(Session.Instance.config.waitForComponents)}";
                 default:
                     return $"Stopped: {reason.ToString().Replace('_', ' ')}";
             }

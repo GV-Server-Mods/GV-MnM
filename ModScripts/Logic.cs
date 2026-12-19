@@ -117,6 +117,7 @@ namespace AutoRepair
             Projector = Entity as IMyProjector;
             gameThreadId = Environment.CurrentManagedThreadId;
             myInventoryHelper.Owner = Projector;
+            myLastUpdate100Frame = MyAPIGateway.Session.GameplayFrameCounter;
 
             if (Projector.CubeGrid?.Physics == null)
                 return;
@@ -165,11 +166,26 @@ namespace AutoRepair
                     SaveSettingsSafe();
                 }
 
-                if (settings == null || !settings.Enabled || !Projector.IsWorking)
+                if (settings == null || !settings.Enabled)
                     return;
 
+                // U5: a job pauses while the projector doesn't work, and while its grid is frozen (concealed), and carries on after.
+                bool frozen = IsFrozen;
+                if (!Projector.IsWorking || frozen)
+                {
+                    if (settings.Activated)
+                    {
+                        myJob.PausedSecond(!frozen);
+                        SetDetailInfo();
+                    }
+                    return;
+                }
+
                 if (settings.Activated)
+                {
+                    myJob.Resume();
                     myJob.RunJobSecond();
+                }
 
                 SetDetailInfo();
             }
@@ -179,8 +195,19 @@ namespace AutoRepair
             }
         }
 
+        // A concealed grid. The Torch Concealment plugin switches off projectors that have a projection, stops the grid's updates
+        // and marks the grid and its blocks with entity flag 4, which the game itself never uses (TorchAPI/Concealment
+        // ConcealGroup.Conceal). Session's once-a-second loop runs on regardless. For other plugins: a block whose 100-tick update
+        // has not run for FrozenAfterFrames sits on a frozen grid.
+        private const EntityFlags ConcealedFlag = (EntityFlags)4;
+        private const int FrozenAfterFrames = 300;
+        private int myLastUpdate100Frame;
+        private bool IsFrozen => (Projector.CubeGrid.Flags & ConcealedFlag) != 0 ||
+            MyAPIGateway.Session.GameplayFrameCounter - myLastUpdate100Frame > FrozenAfterFrames;
+
         public override void UpdateBeforeSimulation100()
         {
+            myLastUpdate100Frame = MyAPIGateway.Session.GameplayFrameCounter;
             try
             {
                 if (settings == null && Projector != null)
@@ -321,7 +348,7 @@ namespace AutoRepair
                 if (change._activated.Value)
                     RequestActivate(steamId);
                 else
-                    settings.Activated = false;
+                    myJob.ConstructionReset();
             }
 
             UpdateStartState();
@@ -330,7 +357,7 @@ namespace AutoRepair
         // Server: switching the M&M on clears a finished job's Activate and works out at once whether it may start.
         public void OnEnabledByPlayer()
         {
-            settings.Activated = false;
+            myJob.ConstructionReset();
             if (Projector.IsWorking)
                 myCanConstruct = CanConstruct();
             UpdateStartState();
@@ -576,14 +603,12 @@ namespace AutoRepair
             if (settings == null)
                 return;
 
-            if (!Projector.IsWorking)
-            {
-                myJob.ConstructionReset();
-                settings.Enabled = false;
-                results = RepairErrors.None;
-                SetDetailInfo();
-                UpdateStartState();
-            }
+            // The panel says Paused at once; RunSecond keeps the pause and ends it.
+            if (!Projector.IsWorking && settings.Enabled && settings.Activated)
+                myJob.PausedSecond(false);
+
+            SetDetailInfo();
+            UpdateStartState();
         }
 
         private Settings LoadSettings()

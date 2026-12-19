@@ -325,6 +325,43 @@ namespace AutoRepair
             RebuildQueue(projection != null && myProjectionKnown);
         }
 
+        // Paused while the projector is not working (power, damage, switched off, or Concealment switching it off) or its grid
+        // is frozen (concealed). Nothing runs: the block timer, the start delay, the wait and the boost all hold.
+        public bool IsPaused { get; private set; }
+        public int myPauseSeconds;
+
+        // One second of a pause. Seconds while the grid is frozen don't count: a concealed station keeps its job. A pause
+        // longer than Wait_For_Components_Seconds ends the job.
+        public void PausedSecond(bool counts)
+        {
+            if (!IsPaused)
+            {
+                IsPaused = true;
+                myPauseSeconds = 0;
+            }
+
+            if (!counts)
+                return;
+
+            myPauseSeconds++;
+            if (myPauseSeconds >= Session.Instance.config.waitForComponents)
+                Stop(RepairErrors.Projector_Not_Working);
+        }
+
+        // Working again: carry on where it stopped, with no new start delay. The projection was made again, so the queue is
+        // collected again on this pass.
+        public void Resume()
+        {
+            if (!IsPaused)
+                return;
+
+            IsPaused = false;
+            if (myHasRunConstructionInit)
+            {
+                myGridChanged = true;
+                myProjectionKnown = false;
+            }
+        }
 
         // What the job waits for, shown on the panel: each component cargo is short of, up to three. The log line also gives
         // what cargo holds against what the remaining blocks still need, so a short count is not read as the whole need
@@ -640,6 +677,7 @@ namespace AutoRepair
             myGridChanged = false;
             myCollectedProjection = null;
             myProjectionKnown = false;
+            IsPaused = false;
 
             if (doResetActivated)
             {
