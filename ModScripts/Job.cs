@@ -55,9 +55,9 @@ namespace AutoRepair
         // The component cargo is most short of ("Steel Plate x340"), for the message to the owner.
         private string myWaitNeed;
         private bool myWaitNoticeSent;
-        private Dictionary<string, int> myWaitComponents = new Dictionary<string, int>();
-        private Dictionary<string, int> myWaitNeeded = new Dictionary<string, int>();
-        private List<KeyValuePair<string, int>> myWaitSorted = new List<KeyValuePair<string, int>>();
+        private Dictionary<MyDefinitionId, int> myWaitComponents = new Dictionary<MyDefinitionId, int>(MyDefinitionId.Comparer);
+        private Dictionary<MyDefinitionId, int> myWaitNeeded = new Dictionary<MyDefinitionId, int>(MyDefinitionId.Comparer);
+        private List<KeyValuePair<MyDefinitionId, int>> myWaitSorted = new List<KeyValuePair<MyDefinitionId, int>>();
         private StringBuilder myWaitBuilder = new StringBuilder();
         private StringBuilder myWaitLogBuilder = new StringBuilder();
         private string myWaitLogged;
@@ -497,7 +497,7 @@ namespace AutoRepair
             int shown = Math.Min(3, myWaitSorted.Count);
             for (int i = 0; i < myWaitSorted.Count; i++)
             {
-                string name = ComponentName(myWaitSorted[i].Key);
+                string name = InventoryHelper.ItemName(myWaitSorted[i].Key);
                 int shortBy = myWaitSorted[i].Value;
                 int needed;
                 myWaitNeeded.TryGetValue(myWaitSorted[i].Key, out needed);
@@ -529,13 +529,6 @@ namespace AutoRepair
                 myWaitLogged = logText;
                 MyLog.Default.WriteLineAndConsole($"M&M job on '{Projector.CubeGrid.CustomName}' waiting for components: {logText}");
             }
-        }
-
-        private static string ComponentName(string subtype)
-        {
-            MyPhysicalItemDefinition def;
-            var id = new MyDefinitionId(typeof(MyObjectBuilder_Component), subtype);
-            return MyDefinitionManager.Static.TryGetPhysicalItemDefinition(id, out def) ? def.DisplayNameText : subtype;
         }
 
         private void Boost()
@@ -673,8 +666,7 @@ namespace AutoRepair
                             block.MoveItemsToConstructionStockpile(inventory);
                     }
 
-                    activeBlock.myMissingComponents.Clear();
-                    block.GetMissingComponents(activeBlock.myMissingComponents);
+                    BlockSource.GetMissingComponents(block, ConstructType.Repair, activeBlock.myMissingComponents);
                     if (activeBlock.myMissingComponents.Count != 0)
                     {
                         target.myLastFailReason = FailReasonType.MissingComponents;

@@ -42,7 +42,7 @@ namespace AutoRepair
     public class ActiveBlock
     {
         public BlockToConstruct myBlockToConstruct = null;
-        public Dictionary<string, int> myMissingComponents = new Dictionary<string, int>();
+        public Dictionary<MyDefinitionId, int> myMissingComponents = new Dictionary<MyDefinitionId, int>(MyDefinitionId.Comparer);
         public List<IMyInventory> myInventories = new List<IMyInventory>();
         public float myBuildTime;
         public void Initialize(BlockToConstruct aBlockToConstruct, float aBuildTime)
@@ -61,7 +61,6 @@ namespace AutoRepair
         }
         public void UpdateMissingComponents()
         {
-            myMissingComponents.Clear();
             BlockSource.GetMissingComponents(myBlockToConstruct.myBlock, myBlockToConstruct.myConstructType, myMissingComponents);
         }
 
@@ -104,7 +103,7 @@ namespace AutoRepair
             myMGPBlockLocation = aBlockToConstruct.myMGPBlockLocation;
         }
 
-        public void GetMissingComponents(Dictionary<string, int> someMissingComponents)
+        public void GetMissingComponents(Dictionary<MyDefinitionId, int> someMissingComponents)
         {
             BlockSource.GetMissingComponents(myBlock, myConstructType, someMissingComponents);
         }
@@ -124,8 +123,8 @@ namespace AutoRepair
 
         // Seconds the queued blocks still take; the job adds the block it is on.
         float QueueSeconds { get; }
-        void GetMissingComponentsAll(Dictionary<string, int> someMissingComponents);
-        int CountBlocksNeeding(string aComponent);
+        void GetMissingComponentsAll(Dictionary<MyDefinitionId, int> someMissingComponents);
+        int CountBlocksNeeding(MyDefinitionId aComponent);
         bool Requeue(BlockToConstruct aBlock, bool countsAsTry);
         // A build the game refused for a limit stays out of every later collect of this blueprint.
         void SetAsideOverLimit(BlockToConstruct aBlock);
@@ -407,39 +406,74 @@ namespace AutoRepair
         }
 
 
-        public static void GetMissingComponents(IMySlimBlock aBlock, ConstructType aConstructType, Dictionary<string, int> someMissingComponents, bool shouldClearComponents = true)
+        private static readonly List<MyDefinitionId> ourStockpileScratch = new List<MyDefinitionId>();
+        private static readonly Dictionary<MyDefinitionId, int> ourBlockScratch = new Dictionary<MyDefinitionId, int>(MyDefinitionId.Comparer);
+
+        public static void AddAmount(Dictionary<MyDefinitionId, int> someAmounts, MyDefinitionId anId, int anAmount)
         {
-            if (shouldClearComponents)
-                someMissingComponents.Clear();
+            int had;
+            someAmounts.TryGetValue(anId, out had);
+            someAmounts[anId] = had + anAmount;
+        }
+
+        // A build needs its whole component list. A repair needs what its stack lacks less what its stockpile holds, counted
+        // as IMySlimBlock.GetMissingComponents does but by item id.
+        public static void GetMissingComponents(IMySlimBlock aBlock, ConstructType aConstructType, Dictionary<MyDefinitionId, int> someMissingComponents)
+        {
+            someMissingComponents.Clear();
+            MyCubeBlockDefinition cubeDef = aBlock.BlockDefinition as MyCubeBlockDefinition;
+            if (cubeDef == null || cubeDef.Components == null)
+                return;
 
             if (aConstructType == ConstructType.Build)
             {
-                MyCubeBlockDefinition cubeDef = aBlock.BlockDefinition as MyCubeBlockDefinition;
                 foreach (var item in cubeDef.Components)
-                {
-                    if (someMissingComponents.ContainsKey(item.Definition.Id.SubtypeName))
-                        someMissingComponents[item.Definition.Id.SubtypeName] += item.Count;
-                    else
-                        someMissingComponents.Add(item.Definition.Id.SubtypeName, item.Count);
-                }
+                    AddAmount(someMissingComponents, item.Definition.Id, item.Count);
+                return;
             }
-            else
+
+            IMyComponentStack stack = aBlock.ComponentStack;
+            bool dismounted = stack.IsFullyDismounted;
+            for (int i = 0; i < cubeDef.Components.Length; i++)
             {
-                aBlock.GetMissingComponents(someMissingComponents);
+                var item = cubeDef.Components[i];
+                int missing = dismounted ? item.Count : item.Count - stack.GetComponentStackInfo(i).MountedCount;
+                if (missing > 0)
+                    AddAmount(someMissingComponents, item.Definition.Id, missing);
             }
+
+            if (someMissingComponents.Count == 0)
+                return;
+
+            ourStockpileScratch.Clear();
+            foreach (var pair in someMissingComponents)
+                ourStockpileScratch.Add(pair.Key);
+            foreach (var id in ourStockpileScratch)
+            {
+                int left = someMissingComponents[id] - aBlock.GetConstructionStockpileItemAmount(id);
+                if (left > 0)
+                    someMissingComponents[id] = left;
+                else
+                    someMissingComponents.Remove(id);
+            }
+            ourStockpileScratch.Clear();
         }
-        public void GetMissingComponentsAll(Dictionary<string, int> someMissingComponents)
+
+        public void GetMissingComponentsAll(Dictionary<MyDefinitionId, int> someMissingComponents)
         {
             someMissingComponents.Clear();
             foreach (var block in myFoundBlocks)
             {
-                BlockSource.GetMissingComponents(block.myBlock, block.myConstructType, someMissingComponents, false);
+                GetMissingComponents(block.myBlock, block.myConstructType, ourBlockScratch);
+                foreach (var pair in ourBlockScratch)
+                    AddAmount(someMissingComponents, pair.Key, pair.Value);
             }
+            ourBlockScratch.Clear();
         }
 
-        private Dictionary<string, int> myNeedingScratch = new Dictionary<string, int>();
+        private Dictionary<MyDefinitionId, int> myNeedingScratch = new Dictionary<MyDefinitionId, int>(MyDefinitionId.Comparer);
 
-        public int CountBlocksNeeding(string aComponent)
+        public int CountBlocksNeeding(MyDefinitionId aComponent)
         {
             int count = 0;
             foreach (var block in myFoundBlocks)

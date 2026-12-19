@@ -273,7 +273,7 @@ namespace AutoRepair
             // TODO: An issue with the current design, when you get missing comps, the block
             // source generally null and we haven't collected blocks. Probably want to allocate
             // source when the UI changes after a short cooldown delay.
-            Dictionary<string, int> missingComps = new Dictionary<string, int>();
+            var missingComps = new Dictionary<MyDefinitionId, int>(MyDefinitionId.Comparer);
             bool createdBlockSource = false;
             if (logic.myBlockSource == null )
             {
@@ -300,7 +300,7 @@ namespace AutoRepair
             }
         }
 
-        private string FormatCheckForMissingComponents( Logic logic, Dictionary<string, int> someMissingComps )
+        private string FormatCheckForMissingComponents( Logic logic, Dictionary<MyDefinitionId, int> someMissingComps )
         {
             StringBuilder builder = new StringBuilder();
 
@@ -322,7 +322,7 @@ namespace AutoRepair
             builder.Append("---------------------------\n\n");
             foreach(var pair in someMissingComps)
             {
-                builder.Append($" {pair.Key} - {pair.Value}\n");
+                builder.Append($" {pair.Key.SubtypeName} - {pair.Value}\n");
             }
 
             builder.Append("\n\nPress button to send required components to selected assembler or hit 'X' (top right corner) to cancel.");

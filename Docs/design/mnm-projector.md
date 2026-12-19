@@ -50,6 +50,8 @@ Decision 4 (owner, 2026-11-29). `BlockSource.CollectBlocks` makes the queue once
 
 Any block with an inventory on the projector's grid and the grids connected to it (connectors, rotors), except refineries, gas generators, tanks, power producers and drills, and except blocks owned by the projector owner's enemies. With a `ContainerTag` set, only blocks with the tag in their name. See `InventoryHelper.IsValidInventoryBlock`.
 
+Parts are counted by item id (`MyDefinitionId`), never by subtype name, so an ingot or ore can't stand in for a component with the same name, and no name is hashed in the search. A repair's missing parts are read from the block's component stack and stockpile (`BlockSource.GetMissingComponents`), the same count as `IMySlimBlock.GetMissingComponents` without its string keys. Names are looked up only when text is printed (the panel and the log; Check Missing Comps still lists subtype names).
+
 ## Building: the projection reader and the builder
 
 `Build_Mode` picks two parts for each job, in `BuildPath` (`ModScripts/BuildPath.cs`):

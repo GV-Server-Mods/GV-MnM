@@ -42,7 +42,7 @@ namespace AutoRepair
             public MyFixedPoint Mass;
             public int ItemCount = -1;
             public int ReadFrame;
-            public Dictionary<string, int> Components = new Dictionary<string, int>();
+            public Dictionary<MyDefinitionId, int> Components = new Dictionary<MyDefinitionId, int>(MyDefinitionId.Comparer);
         }
         private List<CachedInventory> mySnapshot = new List<CachedInventory>();
         private Dictionary<IMyInventory, CachedInventory> myCache = new Dictionary<IMyInventory, CachedInventory>();
@@ -91,7 +91,7 @@ namespace AutoRepair
             }
         }
 
-        private Dictionary<string, int> ComponentsIn(CachedInventory cached)
+        private Dictionary<MyDefinitionId, int> ComponentsIn(CachedInventory cached)
         {
             IMyInventory inventory = cached.Inventory;
             MyFixedPoint volume = inventory.CurrentVolume;
@@ -112,14 +112,9 @@ namespace AutoRepair
             inventory.GetItems(myTempItems);
             foreach (var item in myTempItems)
             {
-                // Components only: an ore or ingot with a component's subtype name is not that component.
-                if (item.Type.TypeId != ComponentTypeId)
-                    continue;
-
-                int amount = item.Amount.ToIntSafe();
-                int had;
-                cached.Components.TryGetValue(item.Type.SubtypeId, out had);
-                cached.Components[item.Type.SubtypeId] = had + amount;
+                MyDefinitionId id = item.Type;
+                if (id.TypeId == ourComponentType)
+                    BlockSource.AddAmount(cached.Components, id, item.Amount.ToIntSafe());
             }
             myTempItems.Clear();
             return cached.Components;
@@ -161,7 +156,13 @@ namespace AutoRepair
             return myInventoryBlocks.Count > 0;
         }
 
-        private const string ComponentTypeId = "MyObjectBuilder_Component";
+        private static readonly MyObjectBuilderType ourComponentType = typeof(MyObjectBuilder_Component);
+
+        public static string ItemName(MyDefinitionId anId)
+        {
+            MyPhysicalItemDefinition def;
+            return MyDefinitionManager.Static.TryGetPhysicalItemDefinition(anId, out def) ? def.DisplayNameText : anId.SubtypeName;
+        }
 
         // An inventory found earlier can belong to a block destroyed or removed since.
         public static bool IsUsable(IMyInventory inventory)
@@ -192,7 +193,7 @@ namespace AutoRepair
             return false;
         }
 
-        public bool DoInventoriesContainMissingComponents(Dictionary<string, int> someMissingComponents, List<IMyInventory> someSourceInventories)
+        public bool DoInventoriesContainMissingComponents(Dictionary<MyDefinitionId, int> someMissingComponents, List<IMyInventory> someSourceInventories)
         {
             // Creative builds and repairs without components.
             if (someMissingComponents.Count == 0 || MyAPIGateway.Session.CreativeMode) {
@@ -208,23 +209,19 @@ namespace AutoRepair
                 inventory.GetItems(myTempItems);
                 foreach (var item in myTempItems)
                 {
-                    // Components only: an ore or ingot with a component's subtype name is not that component.
-                    if (item.Type.TypeId != ComponentTypeId)
-                        continue;
-
                     MyDefinitionId def = item.Type;
 
                     int needed;
-                    if (!someMissingComponents.TryGetValue(def.SubtypeName, out needed))
+                    if (!someMissingComponents.TryGetValue(def, out needed))
                         continue;
 
                     var amt = item.Amount.ToIntSafe();
                     if (amt == 0)
                         continue;
                     else if (amt >= needed)
-                        someMissingComponents.Remove(def.SubtypeName);
+                        someMissingComponents.Remove(def);
                     else
-                        someMissingComponents[def.SubtypeName] = needed - amt;
+                        someMissingComponents[def] = needed - amt;
 
                     if (someMissingComponents.Count == 0)
                     {
@@ -235,7 +232,7 @@ namespace AutoRepair
             return false;
         }
 
-        public bool GetInventoriesContainingMissingComponents(IMyCubeGrid aSearchGrid, Dictionary<string, int> someMissingComponents, List<IMyInventory> someSourceInventories)
+        public bool GetInventoriesContainingMissingComponents(IMyCubeGrid aSearchGrid, Dictionary<MyDefinitionId, int> someMissingComponents, List<IMyInventory> someSourceInventories)
         {
             // Every caller wants the inventories for this one search, not a list carried over from earlier candidates.
             if (someSourceInventories != null)
@@ -251,7 +248,7 @@ namespace AutoRepair
                 if (!IsUsable(cached.Inventory))
                     continue;
 
-                Dictionary<string, int> components = ComponentsIn(cached);
+                Dictionary<MyDefinitionId, int> components = ComponentsIn(cached);
                 if (components.Count == 0)
                     continue;
 
