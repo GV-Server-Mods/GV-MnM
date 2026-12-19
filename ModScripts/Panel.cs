@@ -89,10 +89,13 @@ namespace AutoRepair
                             myDetailBuilder.AppendLine("Searching ...");
                     }
                 }
-                else if (!settings.Activated && results == RepairErrors.None)
+                else if (!settings.Activated && results == RepairErrors.None && myRule == StartState.Ready)
                     myDetailBuilder.AppendLine("Status: Ready To Activate");
                 else
                     myDetailBuilder.AppendLine("Status: Idle");
+
+                if (!settings.Activated && myRule != StartState.Ready)
+                    myDetailBuilder.AppendLine($"   {RuleText()}");
 
                 if (settings.AllowBuild && !BuildPathAvailable)
                     myDetailBuilder.AppendLine(settings.AllowRepairs
