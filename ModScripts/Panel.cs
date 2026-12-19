@@ -20,6 +20,7 @@ namespace AutoRepair
         private string myWaitSummary => myJob.myWaitSummary;
         private int myFailedBuilds => myJob.myFailedBuilds;
         private int myFailedRepairs => myJob.myFailedRepairs;
+        private int myOverLimitBuilds => myJob.myOverLimitBuilds;
         private string mySkippedDlcText => myJob.mySkippedDlcText;
 
         public bool myControlPanelOnOpenUpdate;
@@ -125,6 +126,11 @@ namespace AutoRepair
 
                 if (!string.IsNullOrEmpty(mySkippedDlcText))
                     myDetailBuilder.AppendLine($"   {mySkippedDlcText}");
+
+                if (myOverLimitBuilds > 0)
+                    myDetailBuilder.AppendLine(myOverLimitBuilds == 1
+                        ? "   1 block is over a block or PCU limit"
+                        : $"   {myOverLimitBuilds} blocks are over a block or PCU limit");
             }
 
             if (!string.IsNullOrEmpty(text))
