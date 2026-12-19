@@ -80,6 +80,8 @@ namespace AutoRepair
         private int myRepairedCount;
         private FailReasonType myLastProblem;
         private const int DentSweepBlocksPerPass = 500;
+        // What stopped the last job mid-way (Stop), or None.
+        public RepairErrors myStoppedBy;
 
         // One second of a running job. Server only.
         public void RunJobSecond()
@@ -248,8 +250,16 @@ namespace AutoRepair
             }
         }
 
+        // A running job ended by a change around it (the grid moved, its ownership changed): the panel says so in plain words.
+        public void Stop(RepairErrors reason)
+        {
+            EndJob(reason);
+            myStoppedBy = reason;
+        }
+
         private void EndJob(RepairErrors result)
         {
+            myStoppedBy = RepairErrors.None;
             results = result;
             LogJobEnd();
             ConstructionReset();
@@ -505,7 +515,8 @@ namespace AutoRepair
                 // Repair keeps a block's owner and share mode, as hand welding does. Only blocks with no owner get one.
                 if (cubeBlock != null && cubeBlock.OwnerId == 0)
                 {
-                    var owner = Projector.CubeGrid.BigOwners[0] != 0 ? Projector.CubeGrid.BigOwners[0] : Projector.OwnerId;
+                    List<long> owners = Projector.CubeGrid.BigOwners;
+                    long owner = owners != null && owners.Count > 0 && owners[0] != 0 ? owners[0] : Projector.OwnerId;
                     cubeBlock.ChangeBlockOwnerRequest(owner, MyOwnershipShareModeEnum.Faction);
                 }
 
@@ -536,10 +547,13 @@ namespace AutoRepair
             }
 
             ConstructionReset(false);
+            // The start rules passed just before this (RunJobSecond); mid-job only Logic's 100-tick check ends the job.
+            myCanConstruct = true;
             ConstructionCallbackRegistration(true);
             mySettingsAtConstructionTime = new Settings(settings);
 
             results = RepairErrors.None;
+            myStoppedBy = RepairErrors.None;
             myFailedBuilds = 0;
             myFailedRepairs = 0;
             myBuiltCount = 0;

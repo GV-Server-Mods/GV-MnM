@@ -104,6 +104,8 @@ namespace AutoRepair
                         : $"   Job Result: No containers tagged {tag}. Add {tag} to a container's name.");
                 else if (results == RepairErrors.Completed && failed)
                     myDetailBuilder.AppendLine($"   Job Result: {FailedBlocksText()}");
+                else if (results != RepairErrors.None && results == myJob.myStoppedBy)
+                    myDetailBuilder.AppendLine($"   Job Result: {StoppedText(results)}");
                 else if (results != RepairErrors.None && results != RepairErrors.Building_Needs_MGP)
                 {
                     myDetailBuilder.AppendLine($"   Job Result:{results}");
@@ -133,6 +135,22 @@ namespace AutoRepair
             if (myFailedBuilds == 0)
                 return $"Stopped: {repaired} could not be repaired";
             return $"Stopped: {built} could not be built, {repaired} could not be repaired";
+        }
+
+        // Why a running job stopped (Job.Stop).
+        private static string StoppedText(RepairErrors reason)
+        {
+            switch (reason)
+            {
+                case RepairErrors.Projector_Needs_Owner:
+                    return "Stopped: the projector or its grid has no owner";
+                case RepairErrors.Not_Majority_Owner_Of_Grid:
+                    return "Stopped: the projector's owner no longer leads this grid";
+                case RepairErrors.Speed_Must_Be_Under_2_m_s:
+                    return "Stopped: the grid moved faster than 2 m/s";
+                default:
+                    return $"Stopped: {reason.ToString().Replace('_', ' ')}";
+            }
         }
 
         private void CustomInfo(IMyTerminalBlock block, StringBuilder builder)

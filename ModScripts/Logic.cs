@@ -72,6 +72,15 @@ namespace AutoRepair
         private int mySettingsRequests;
         public InventoryHelper myInventoryHelper = new InventoryHelper();
 
+        // The ownership start rule, worked out again only after a change: the grid raises OnBlockOwnershipChanged once it
+        // has counted its owners again (a block's owner changed, or a block was built, destroyed or broken), and Session
+        // counts faction changes in OurFactionChanges. Activate always works it out again.
+        public static int OurFactionChanges;
+        private IMyCubeGrid myOwnershipGrid;
+        private bool myOwnershipDirty = true;
+        private int myFactionChangesSeen;
+        private RepairErrors myOwnershipResult;
+
         // The job (Job.cs); its block list is reached here too (Session's Check Missing Comps).
         private readonly Job myJob;
         public IBlockSource myBlockSource { get { return myJob.myBlockSource; } set { myJob.myBlockSource = value; } }
@@ -197,27 +206,26 @@ namespace AutoRepair
                     return;
                 }
 
-                myCanConstruct = CanConstruct();
-
-                // A start-up check that failed earlier (moving, ownership) clears once it passes, so the panel
-                // shows "Ready To Activate" again. Job results (Completed, Missing_Components) stay on screen.
-                if (myCanConstruct && IsStartCheckError(results))
-                    results = RepairErrors.None;
-
                 if (settings.Activated)
                 {
-                    // QUERY: This seems fragile, like it might overwrite more valuable repair state.
-                    // TODO: On further reflection, GetGridBlocksRatio should return a RepairErrors
-                    if (myCanConstruct)
-                        results = RepairErrors.None;
-                    else
-                        myJob.ConstructionReset();
-
-                    if (myControlPanelOnOpenUpdate && myBlockSource != null)
+                    // A running job ends only on what can change under it: the grid moving, or an ownership change.
+                    RepairErrors problem = RunningJobProblem();
+                    if (problem != RepairErrors.None)
+                        myJob.Stop(problem);
+                    else if (myControlPanelOnOpenUpdate && myBlockSource != null)
                     {
                         myConstructionCompleteETC = myBlockSource.GetBlockBuildTimeTotal();
                         myControlPanelOnOpenUpdate = false;
                     }
+                }
+                else
+                {
+                    myCanConstruct = CanConstruct();
+
+                    // A start-up check that failed earlier (moving, ownership) clears once it passes, so the panel
+                    // shows "Ready To Activate" again. Job results (Completed, Missing_Components) stay on screen.
+                    if (myCanConstruct && IsStartCheckError(results))
+                        results = RepairErrors.None;
                 }
 
                 UpdateStartState();
@@ -334,6 +342,7 @@ namespace AutoRepair
             if (settings == null || settings.Activated || !settings.Enabled || !Projector.IsWorking)
                 return;
 
+            myOwnershipDirty = true;
             myCanConstruct = CanConstruct();
             if (!myCanConstruct)
             {
@@ -422,31 +431,14 @@ namespace AutoRepair
 
         public bool CanConstruct()
         {
-            if (!IsStatic()) 
+            if (!IsStatic())
                 return false;
 
-            if (Projector.OwnerId == 0)
+            RepairErrors ownership = CheckOwnership();
+            if (ownership != RepairErrors.None)
             {
-                results = RepairErrors.Projector_Needs_Owner;
+                results = ownership;
                 return false;
-            }
-
-            IMyFaction gridFaction = MyAPIGateway.Session.Factions.TryGetPlayerFaction(Projector.CubeGrid.BigOwners[0]);
-            IMyFaction projectorFaction = MyAPIGateway.Session.Factions.TryGetPlayerFaction(Projector.OwnerId);
-
-            if (gridFaction != null && projectorFaction != null && gridFaction != projectorFaction)
-            {
-                results = RepairErrors.Not_Majority_Owner_Of_Grid;
-                return false;
-            }
-
-            if (gridFaction == null || projectorFaction == null)
-            {
-                if (Projector.CubeGrid.BigOwners[0] != Projector.OwnerId)
-                {
-                    results = RepairErrors.Not_Majority_Owner_Of_Grid;
-                    return false;
-                }
             }
 
             if (settings.AllowBuild && !settings.AllowRepairs && !BuildEnabled)
@@ -501,6 +493,67 @@ namespace AutoRepair
                 results = RepairErrors.Not_Enough_Completed_Blocks;
                 return false;
             }
+        }
+
+        // What ends a running job: the grid moving (no event for it, so the 100-tick check looks) or the ownership rule
+        // failing after a change.
+        private RepairErrors RunningJobProblem()
+        {
+            MyPhysicsComponentBase physics = Projector.CubeGrid?.Physics;
+            if (physics != null && physics.LinearVelocity.LengthSquared() > 4f)
+                return RepairErrors.Speed_Must_Be_Under_2_m_s;
+            return CheckOwnership();
+        }
+
+        // The projector's owner must lead its grid: same faction as the grid's main owner, or the same player. Worked out
+        // again only after an ownership or faction change (or at Activate); a grid or projector with no owner gives
+        // Projector_Needs_Owner.
+        private RepairErrors CheckOwnership()
+        {
+            IMyCubeGrid grid = Projector.CubeGrid;
+            if (grid != myOwnershipGrid)
+            {
+                // A split can move the projector to another grid.
+                if (myOwnershipGrid != null)
+                    myOwnershipGrid.OnBlockOwnershipChanged -= OnOwnershipChanged;
+                myOwnershipGrid = grid;
+                if (grid != null)
+                    grid.OnBlockOwnershipChanged += OnOwnershipChanged;
+                myOwnershipDirty = true;
+            }
+
+            if (myOwnershipDirty || myFactionChangesSeen != OurFactionChanges)
+            {
+                myOwnershipDirty = false;
+                myFactionChangesSeen = OurFactionChanges;
+                myOwnershipResult = WorkOutOwnership(grid);
+            }
+            return myOwnershipResult;
+        }
+
+        // Raised once the grid has counted its owners again, possibly off the game thread: only marks the rule for the next check.
+        private void OnOwnershipChanged(IMyCubeGrid grid)
+        {
+            myOwnershipDirty = true;
+        }
+
+        private RepairErrors WorkOutOwnership(IMyCubeGrid grid)
+        {
+            long projectorOwner = Projector.OwnerId;
+            List<long> owners = grid?.BigOwners;
+            long gridOwner = owners != null && owners.Count > 0 ? owners[0] : 0;
+            if (projectorOwner == 0 || gridOwner == 0)
+                return RepairErrors.Projector_Needs_Owner;
+
+            if (gridOwner == projectorOwner)
+                return RepairErrors.None;
+
+            IMyFaction gridFaction = MyAPIGateway.Session.Factions.TryGetPlayerFaction(gridOwner);
+            IMyFaction projectorFaction = MyAPIGateway.Session.Factions.TryGetPlayerFaction(projectorOwner);
+            if (gridFaction != null && gridFaction == projectorFaction)
+                return RepairErrors.None;
+
+            return RepairErrors.Not_Majority_Owner_Of_Grid;
         }
 
         // Parked: under 2 m/s. A station is not required.
@@ -627,6 +680,12 @@ namespace AutoRepair
             if (isServer)
             {
                 Projector.IsWorkingChanged -= CheckIsWorking;
+                if (myOwnershipGrid != null)
+                {
+                    myOwnershipGrid.OnBlockOwnershipChanged -= OnOwnershipChanged;
+                    myOwnershipGrid = null;
+                    myOwnershipDirty = true;
+                }
             }
             else if (StartStateSync != null)
             {
