@@ -145,7 +145,6 @@ namespace AutoRepair
             return $"Stopped: {built} could not be built, {repaired} could not be repaired";
         }
 
-        // Why a running job stopped (Job.Stop).
         private static string StoppedText(RepairErrors reason)
         {
             switch (reason)

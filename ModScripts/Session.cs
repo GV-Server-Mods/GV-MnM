@@ -90,7 +90,7 @@ namespace AutoRepair
                 Comms.RequestConfig();
         }
 
-        // A player joining or leaving a faction can change who leads a grid; every M&M works its ownership rule out again.
+        // Joining or leaving a faction can change who leads a grid.
         private void OnFactionStateChanged(MyFactionStateChange change, long fromFactionId, long toFactionId, long playerId, long senderId)
         {
             Logic.OurFactionChanges++;

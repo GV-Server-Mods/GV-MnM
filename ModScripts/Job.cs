@@ -80,7 +80,6 @@ namespace AutoRepair
         private int myRepairedCount;
         private FailReasonType myLastProblem;
         private const int DentSweepBlocksPerPass = 500;
-        // What stopped the last job mid-way (Stop), or None.
         public RepairErrors myStoppedBy;
 
         // One second of a running job. Server only.
@@ -166,8 +165,7 @@ namespace AutoRepair
                         // Nothing to work on: no time is banked while waiting.
                         myTimeLeft = 0;
 
-                        // A projection that was not ready when the job collected (MGP still scanning after a restart or a
-                        // pause) would end the job as Completed with nothing built: collect once more before ending.
+                        // MGP may still have been scanning when the job collected (restart, pause): look once more.
                         if (found == RepairErrors.Completed && myBlockSource.IsBuilding && !myCollectedAgainAtEnd)
                         {
                             myCollectedAgainAtEnd = true;
@@ -263,7 +261,6 @@ namespace AutoRepair
             }
         }
 
-        // A running job ended by a change around it (the grid moved, its ownership changed): the panel says so in plain words.
         public void Stop(RepairErrors reason)
         {
             EndJob(reason);
@@ -282,14 +279,13 @@ namespace AutoRepair
             UpdateStartState();
         }
 
-        // Collect again: after a split or merge (a damaged piece breaking off, a ship docking), a pause, or a projection that
-        // changed. The time already spent on the active block counts toward the next one, and a start delay still running
-        // keeps running. A new blueprint is a new job: its counters start again.
+        // A split or merge (a damaged piece breaking off, a ship docking) changes what the job covers: collect again.
         private void RebuildQueue(bool newBlueprint)
         {
             myGridChanged = false;
             ConstructionCallbackRegistration(true);
 
+            // Time already spent on the dropped block counts toward the next one.
             if (myActiveBlock != null)
                 myTimeLeft = Math.Min(0f, myTimeLeft - myActiveBlock.myBuildTime);
             myActiveBlock = null;
@@ -312,9 +308,7 @@ namespace AutoRepair
             SyncBuildTimer();
         }
 
-        // The projected grid the queue was collected from. The game makes a new one for a new blueprint and each time the
-        // projector starts working again, and drops it when the projection is removed. Unknown after a pause (or a collect
-        // with no projection yet): the next projection seen is the same blueprint coming back.
+        // The game makes a new projected grid for a new blueprint and each time the projector works again.
         private IMyCubeGrid myCollectedProjection;
         private bool myProjectionKnown;
         private bool myCollectedAgainAtEnd;
@@ -326,7 +320,6 @@ namespace AutoRepair
                 myProjectionKnown = true;
         }
 
-        // C4: a blueprint loaded or removed while the job runs. Checked once a second; a reference compare.
         private void WatchProjection()
         {
             IMyCubeGrid projection = Projector.ProjectedGrid;
@@ -336,13 +329,10 @@ namespace AutoRepair
             RebuildQueue(projection != null && myProjectionKnown);
         }
 
-        // Paused while the projector is not working (power, damage, switched off, or Concealment switching it off) or its grid
-        // is frozen (concealed). Nothing runs: the block timer, the start delay, the wait and the boost all hold.
         public bool IsPaused { get; private set; }
         public int myPauseSeconds;
 
-        // One second of a pause. Seconds while the grid is frozen don't count: a concealed station keeps its job. A pause
-        // longer than Wait_For_Components_Seconds ends the job.
+        // Frozen (concealed) seconds don't count, so a concealed station keeps its job.
         public void PausedSecond(bool counts)
         {
             if (!IsPaused)
@@ -359,8 +349,7 @@ namespace AutoRepair
                 Stop(RepairErrors.Projector_Not_Working);
         }
 
-        // Working again: carry on where it stopped, with no new start delay. The projection was made again, so the queue is
-        // collected again on this pass.
+        // No new start delay; the projector made a new projected grid while it was off, so collect again.
         public void Resume()
         {
             if (!IsPaused)
@@ -640,7 +629,7 @@ namespace AutoRepair
             }
 
             ConstructionReset(false);
-            // The start rules passed just before this (RunJobSecond); mid-job only Logic's 100-tick check ends the job.
+            // RunJobSecond checked the start rules just before this.
             myCanConstruct = true;
             ConstructionCallbackRegistration(true);
             mySettingsAtConstructionTime = new Settings(settings);

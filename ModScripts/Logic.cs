@@ -72,9 +72,7 @@ namespace AutoRepair
         private int mySettingsRequests;
         public InventoryHelper myInventoryHelper = new InventoryHelper();
 
-        // The ownership start rule, worked out again only after a change: the grid raises OnBlockOwnershipChanged once it
-        // has counted its owners again (a block's owner changed, or a block was built, destroyed or broken), and Session
-        // counts faction changes in OurFactionChanges. Activate always works it out again.
+        // Ownership is worked out again only after OnBlockOwnershipChanged, a faction change (Session) or Activate.
         public static int OurFactionChanges;
         private IMyCubeGrid myOwnershipGrid;
         private bool myOwnershipDirty = true;
@@ -169,7 +167,6 @@ namespace AutoRepair
                 if (settings == null || !settings.Enabled)
                     return;
 
-                // U5: a job pauses while the projector doesn't work, and while its grid is frozen (concealed), and carries on after.
                 bool frozen = IsFrozen;
                 if (!Projector.IsWorking || frozen)
                 {
@@ -195,10 +192,7 @@ namespace AutoRepair
             }
         }
 
-        // A concealed grid. The Torch Concealment plugin switches off projectors that have a projection, stops the grid's updates
-        // and marks the grid and its blocks with entity flag 4, which the game itself never uses (TorchAPI/Concealment
-        // ConcealGroup.Conceal). Session's once-a-second loop runs on regardless. For other plugins: a block whose 100-tick update
-        // has not run for FrozenAfterFrames sits on a frozen grid.
+        // Torch Concealment marks concealed grids with entity flag 4 (ConcealGroup.Conceal); other freezes stall the 100-tick.
         private const EntityFlags ConcealedFlag = (EntityFlags)4;
         private const int FrozenAfterFrames = 300;
         private int myLastUpdate100Frame;
@@ -235,7 +229,6 @@ namespace AutoRepair
 
                 if (settings.Activated)
                 {
-                    // A running job ends only on what can change under it: the grid moving, or an ownership change.
                     RepairErrors problem = RunningJobProblem();
                     if (problem != RepairErrors.None)
                         myJob.Stop(problem);
@@ -522,8 +515,7 @@ namespace AutoRepair
             }
         }
 
-        // What ends a running job: the grid moving (no event for it, so the 100-tick check looks) or the ownership rule
-        // failing after a change.
+        // Speed has no change event, so the 100-tick check looks.
         private RepairErrors RunningJobProblem()
         {
             MyPhysicsComponentBase physics = Projector.CubeGrid?.Physics;
@@ -532,9 +524,6 @@ namespace AutoRepair
             return CheckOwnership();
         }
 
-        // The projector's owner must lead its grid: same faction as the grid's main owner, or the same player. Worked out
-        // again only after an ownership or faction change (or at Activate); a grid or projector with no owner gives
-        // Projector_Needs_Owner.
         private RepairErrors CheckOwnership()
         {
             IMyCubeGrid grid = Projector.CubeGrid;
@@ -558,7 +547,7 @@ namespace AutoRepair
             return myOwnershipResult;
         }
 
-        // Raised once the grid has counted its owners again, possibly off the game thread: only marks the rule for the next check.
+        // May be raised off the game thread: only mark it.
         private void OnOwnershipChanged(IMyCubeGrid grid)
         {
             myOwnershipDirty = true;
@@ -603,7 +592,7 @@ namespace AutoRepair
             if (settings == null)
                 return;
 
-            // The panel says Paused at once; RunSecond keeps the pause and ends it.
+            // Shows Paused at once; RunSecond counts the pause.
             if (!Projector.IsWorking && settings.Enabled && settings.Activated)
                 myJob.PausedSecond(false);
 
