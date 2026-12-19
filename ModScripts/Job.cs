@@ -170,7 +170,7 @@ namespace AutoRepair
         // Server, each tick while a job runs: the next slice of a collect, so no tick scans a whole grid.
         public void RunCollect()
         {
-            if (myBlockSource == null || !myBlockSource.IsCollecting || IsPaused)
+            if (myBlockSource == null || !myBlockSource.IsCollecting || IsPaused || IsLockedOut)
                 return;
 
             if (myBlockSource.CollectStep())
@@ -190,7 +190,7 @@ namespace AutoRepair
         // finished block may take it past aBudget.
         public int RunSteps(int aBudget)
         {
-            if (myStepsLeft <= 0 || !myHasRunConstructionInit || !myCanConstruct || myBlockSource == null || IsPaused || myBlockSource.IsCollecting)
+            if (myStepsLeft <= 0 || !myHasRunConstructionInit || !myCanConstruct || myBlockSource == null || IsPaused || IsLockedOut || myBlockSource.IsCollecting)
                 return 0;
 
             int spent = 0;
@@ -499,6 +499,22 @@ namespace AutoRepair
             myPauseSeconds++;
             if (myPauseSeconds >= Session.Instance.config.waitForComponents)
                 Stop(RepairErrors.Projector_Not_Working);
+        }
+
+        // Unlike a pause, the lockout does not collect again afterwards: damage taken after Activate needs a new Activate.
+        public bool IsLockedOut { get; private set; }
+        public int LockoutSeconds { get; private set; }
+
+        public void LockOut(int seconds)
+        {
+            myStepsLeft = 0;
+            IsLockedOut = true;
+            LockoutSeconds = seconds;
+        }
+
+        public void ClearLockout()
+        {
+            IsLockedOut = false;
         }
 
         // No new start delay; the projector made a new projected grid while it was off, so collect again.
@@ -831,6 +847,7 @@ namespace AutoRepair
             myProjectionKnown = false;
             myCollectedAgainAtEnd = false;
             IsPaused = false;
+            IsLockedOut = false;
 
             if (doResetActivated)
             {

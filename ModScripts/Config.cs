@@ -24,6 +24,9 @@ namespace AutoRepair
         [XmlElement("Build_Mode")] public string BuildMode;
         [XmlElement("Notify_Owner")] public string NotifyOwner;
         [XmlElement("Work_Per_Tick")] public string WorkPerTick;
+        [XmlElement("One_Active_Mnm_Per_Construct")] public string OneActivePerConstruct;
+        [XmlElement("Combat_Lockout_Seconds")] public string CombatLockout;
+        [XmlElement("Job_Cooldown_Seconds")] public string JobCooldown;
     }
 
     [ProtoContract]
@@ -45,8 +48,15 @@ namespace AutoRepair
         [ProtoMember(10)] [XmlElement("Notify_Owner")] public string notifyOwner = "true";
         // The server's work budget per tick for all M&Ms together: 1 per queued block looked at, Job.FinishCost per block built or repaired.
         [ProtoMember(11)] [XmlElement("Work_Per_Tick")] public int workPerTick = 100;
+        // A second M&M on a construct that already has a job running may not Activate. true or false text, like Notify_Owner.
+        [ProtoMember(12)] [XmlElement("One_Active_Mnm_Per_Construct")] public string oneActivePerConstruct = "true";
+        // No M&M work on a construct for this long after a player damages it; 0 is off.
+        [ProtoMember(13)] [XmlElement("Combat_Lockout_Seconds")] public int combatLockoutSeconds = 0;
+        // How long after a job ends before its construct may Activate again; 0 is none.
+        [ProtoMember(14)] [XmlElement("Job_Cooldown_Seconds")] public float jobCooldownSeconds = 0f;
 
         [ProtoIgnore] [XmlIgnore] public bool NotifyOwner { get { return notifyOwner != "false"; } }
+        [ProtoIgnore] [XmlIgnore] public bool OneActivePerConstruct { get { return oneActivePerConstruct != "false"; } }
 
         // Build_Mode as read; Clamp leaves buildMode one of the enum's names.
         [ProtoIgnore] [XmlIgnore] public BuildMode Mode
@@ -150,6 +160,12 @@ namespace AutoRepair
                 r => r.NotifyOwner, c => c.notifyOwner, (c, v) => c.notifyOwner = v),
             IntField("Work_Per_Tick", 20, 10000, 100,
                 r => r.WorkPerTick, c => c.workPerTick, (c, v) => c.workPerTick = v),
+            ChoiceField("One_Active_Mnm_Per_Construct", "true", new[] { "true", "false" },
+                r => r.OneActivePerConstruct, c => c.oneActivePerConstruct, (c, v) => c.oneActivePerConstruct = v),
+            IntField("Combat_Lockout_Seconds", 0, 86400, 0,
+                r => r.CombatLockout, c => c.combatLockoutSeconds, (c, v) => c.combatLockoutSeconds = v),
+            FloatField("Job_Cooldown_Seconds", 0f, 86400f, 0f,
+                r => r.JobCooldown, c => c.jobCooldownSeconds, (c, v) => c.jobCooldownSeconds = v),
         };
 
         public Config()

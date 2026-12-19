@@ -67,6 +67,11 @@ namespace AutoRepair
                 }
                 else if (!Projector.IsWorking)
                     myDetailBuilder.AppendLine("Status: Projector not working");
+                else if (settings.Activated && myJob.IsLockedOut)
+                {
+                    myDetailBuilder.AppendLine("Status: Paused: grid under attack");
+                    myDetailBuilder.AppendLine($"   Work resumes in {myJob.LockoutSeconds} s");
+                }
                 else if (settings.Activated && myJob.IsStarting)
                     myDetailBuilder.AppendLine("Status: Starting ...");
                 else if (settings.Activated && !myHasCompletedConstruction)
@@ -89,10 +94,13 @@ namespace AutoRepair
                             myDetailBuilder.AppendLine("Searching ...");
                     }
                 }
-                else if (!settings.Activated && results == RepairErrors.None)
+                else if (!settings.Activated && results == RepairErrors.None && myRule == StartState.Ready)
                     myDetailBuilder.AppendLine("Status: Ready To Activate");
                 else
                     myDetailBuilder.AppendLine("Status: Idle");
+
+                if (!settings.Activated && myRule != StartState.Ready)
+                    myDetailBuilder.AppendLine($"   {RuleText()}");
 
                 if (settings.AllowBuild && !BuildPathAvailable)
                     myDetailBuilder.AppendLine(settings.AllowRepairs

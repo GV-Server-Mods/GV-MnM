@@ -34,7 +34,10 @@ namespace AutoRepair
         NoOwner,
         NotMainOwner,
         NotEnoughBuilt,
-        NeedsMGP
+        NeedsMGP,
+        AnotherActive,
+        UnderAttack,
+        Cooldown
     }
 
     [MyEntityComponentDescriptor(typeof(MyObjectBuilder_Projector), false, "MnMLarge", "MnMSmall")]
@@ -159,7 +162,10 @@ namespace AutoRepair
                 Session.Instance.AddWorking(this);
             }
             else
+            {
                 NeedsUpdate &= ~MyEntityUpdateEnum.EACH_100TH_FRAME;
+                Session.Instance.StartCooldown(this);
+            }
         }
 
         // Server: a setting changed (Comms.SyncSettings). Saved at once; an idle M&M's start state and panel follow next tick,
@@ -202,7 +208,7 @@ namespace AutoRepair
         {
             if (StartStateSync != null)
                 return StartStateSync.Value == (int)StartState.Ready;
-            return !isServer || myCanConstruct;
+            return !isServer || (myCanConstruct && myRule == StartState.Ready);
         }
 
         // Server, once a second while a job runs, from the session's loop (each M&M on its own tick of the second).
@@ -225,6 +231,15 @@ namespace AutoRepair
                     return;
                 }
 
+                int lockout = Session.Instance.LockoutSecondsLeft(Projector.CubeGrid);
+                if (lockout > 0)
+                {
+                    myJob.LockOut(lockout);
+                    SetDetailInfo();
+                    return;
+                }
+
+                myJob.ClearLockout();
                 myJob.Resume();
                 myJob.RunJobSecond();
                 SetDetailInfo();
@@ -304,7 +319,11 @@ namespace AutoRepair
         // Server: syncs the start state when it changes.
         internal void UpdateStartState()
         {
-            if (StartStateSync == null || settings == null)
+            if (settings == null)
+                return;
+
+            RefreshRule();
+            if (StartStateSync == null)
                 return;
 
             StartState state;
@@ -313,7 +332,7 @@ namespace AutoRepair
             else if (settings.Activated)
                 state = StartState.Running;
             else if (myCanConstruct)
-                state = StartState.Ready;
+                state = myRule;
             else
                 state = StartStateFor(results);
 
@@ -403,6 +422,15 @@ namespace AutoRepair
             {
                 string reason = results == RepairErrors.None ? "the projection is not ready" : results.ToString().Replace('_', ' ');
                 Comms.NotifyPlayer(steamId, $"M&M can't start: {reason}", false);
+                UpdateStartState();
+                SetDetailInfo();
+                return;
+            }
+
+            RefreshRule();
+            if (myRule != StartState.Ready)
+            {
+                Comms.NotifyPlayer(steamId, $"M&M can't start: {RuleText()}", false);
                 UpdateStartState();
                 SetDetailInfo();
                 return;
