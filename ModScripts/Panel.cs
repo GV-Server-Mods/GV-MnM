@@ -67,7 +67,7 @@ namespace AutoRepair
                 }
                 else if (!Projector.IsWorking)
                     myDetailBuilder.AppendLine("Status: Projector not working");
-                else if (settings.Activated && myBlockSource == null)
+                else if (settings.Activated && myJob.IsStarting)
                     myDetailBuilder.AppendLine("Status: Starting ...");
                 else if (settings.Activated && !myHasCompletedConstruction)
                 {
@@ -153,6 +153,7 @@ namespace AutoRepair
         // Server: a player has the terminal open. A new viewer gets the current text at once.
         public void AddViewer(ulong steamId)
         {
+            RefreshIdle();
             bool isNew = !myViewers.ContainsKey(steamId);
             myViewers[steamId] = MyAPIGateway.Session.GameplayFrameCounter;
             if (isNew && myDetailInfo != null)

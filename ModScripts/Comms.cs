@@ -88,7 +88,7 @@ namespace AutoRepair
             return MyAPIGateway.Utilities.SerializeToBinary(new CommsPackage(type, oc));
         }
 
-        public static void SendCompsToAssembler(long assemblerId, Dictionary<string, int> comps)
+        public static void SendCompsToAssembler(long assemblerId, Dictionary<MyDefinitionId, int> comps)
         {
             ObjectContainer oc = new ObjectContainer()
             {
@@ -96,11 +96,11 @@ namespace AutoRepair
                 comps = new List<MissingComps>()
             };
 
-            foreach (var comp in comps.Keys)
+            foreach (var comp in comps)
             {
                 MissingComps missingComps = new MissingComps();
-                missingComps.item = comp;
-                missingComps.amount = comps[comp];
+                missingComps.item = comp.Key.SubtypeName;
+                missingComps.amount = comp.Value;
                 oc.comps.Add(missingComps);
             }
 
@@ -125,8 +125,8 @@ namespace AutoRepair
             if (MyAPIGateway.Session.IsServer)
             {
                 MyAPIGateway.Multiplayer.SendMessageToOthers(ChannelId, data);
-                // Every setting the server changes goes through here: save it to the block's mod storage too.
-                GetLogic(change._blockId ?? 0)?.SaveNow();
+                // Every setting the server changes goes through here: save it, and start or stop the M&M's updates.
+                GetLogic(change._blockId ?? 0)?.OnSettingsChanged();
             }
             else
                 MyAPIGateway.Multiplayer.SendMessageToServer(ChannelId, data);

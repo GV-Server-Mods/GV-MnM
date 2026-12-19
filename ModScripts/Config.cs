@@ -23,6 +23,7 @@ namespace AutoRepair
         [XmlElement("Wait_For_Components_Seconds")] public string WaitForComponents;
         [XmlElement("Build_Mode")] public string BuildMode;
         [XmlElement("Notify_Owner")] public string NotifyOwner;
+        [XmlElement("Work_Per_Tick")] public string WorkPerTick;
     }
 
     [ProtoContract]
@@ -42,6 +43,8 @@ namespace AutoRepair
         [ProtoMember(9)] [XmlElement("Build_Mode")] public string buildMode = "Auto";
         // Whether the server chats the projector's owner when a job finishes, waits or stops. Kept as true or false text so the table's choice check covers it.
         [ProtoMember(10)] [XmlElement("Notify_Owner")] public string notifyOwner = "true";
+        // The server's work budget per tick for all M&Ms together: 1 per queued block looked at, Job.FinishCost per block built or repaired.
+        [ProtoMember(11)] [XmlElement("Work_Per_Tick")] public int workPerTick = 100;
 
         [ProtoIgnore] [XmlIgnore] public bool NotifyOwner { get { return notifyOwner != "false"; } }
 
@@ -145,6 +148,8 @@ namespace AutoRepair
                 r => r.BuildMode, c => c.buildMode, (c, v) => c.buildMode = v),
             ChoiceField("Notify_Owner", "true", new[] { "true", "false" },
                 r => r.NotifyOwner, c => c.notifyOwner, (c, v) => c.notifyOwner = v),
+            IntField("Work_Per_Tick", 20, 10000, 100,
+                r => r.WorkPerTick, c => c.workPerTick, (c, v) => c.workPerTick = v),
         };
 
         public Config()

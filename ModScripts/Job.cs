@@ -55,9 +55,9 @@ namespace AutoRepair
         // The component cargo is most short of ("Steel Plate x340"), for the message to the owner.
         private string myWaitNeed;
         private bool myWaitNoticeSent;
-        private Dictionary<string, int> myWaitComponents = new Dictionary<string, int>();
-        private Dictionary<string, int> myWaitNeeded = new Dictionary<string, int>();
-        private List<KeyValuePair<string, int>> myWaitSorted = new List<KeyValuePair<string, int>>();
+        private Dictionary<MyDefinitionId, int> myWaitComponents = new Dictionary<MyDefinitionId, int>(MyDefinitionId.Comparer);
+        private Dictionary<MyDefinitionId, int> myWaitNeeded = new Dictionary<MyDefinitionId, int>(MyDefinitionId.Comparer);
+        private List<KeyValuePair<MyDefinitionId, int>> myWaitSorted = new List<KeyValuePair<MyDefinitionId, int>>();
         private StringBuilder myWaitBuilder = new StringBuilder();
         private StringBuilder myWaitLogBuilder = new StringBuilder();
         private string myWaitLogged;
@@ -95,12 +95,12 @@ namespace AutoRepair
             get { return myBlockSource == null ? 0 : (int)Math.Ceiling(myBlockSource.QueueSeconds + Math.Max(0f, myTimeLeft)); }
         }
         private FailReasonType myLastProblem;
-        private const int DentSweepBlocksPerPass = 500;
         public RepairErrors myStoppedBy;
 
         // One second of a running job. Server only.
         public void RunJobSecond()
         {
+            myStepsLeft = 0;
             if (!myHasRunConstructionInit)
             {
                 // Check first, then collect: a grid that may not start is never scanned.
@@ -157,19 +157,59 @@ namespace AutoRepair
                     EndJob(RepairErrors.Missing_Components);
                     return;
                 }
-                if (myWaitSeconds % WaitRecheckSeconds != 0)
+                if (myWaitSeconds % WaitRecheckSeconds != 0 && !myBlockSource.IsSearching)
                     return;
             }
 
-            int checkedBlocks = 0;
-            while (myTimeLeft <= 0 && checkedBlocks < Session.Instance.config.zeroTimeBlocksPerPass)
+            // This second's steps run on the ticks that follow, a few per tick, as the session's budget allows (RunSteps).
+            myStepsLeft = Session.Instance.config.zeroTimeBlocksPerPass;
+            myStepsPerTick = (myStepsLeft + 59) / 60;
+            SyncBuildTimer();
+        }
+
+        // Server, each tick while a job runs: the next slice of a collect, so no tick scans a whole grid.
+        public void RunCollect()
+        {
+            if (myBlockSource == null || !myBlockSource.IsCollecting || IsPaused)
+                return;
+
+            if (myBlockSource.CollectStep())
+                mySkippedDlcText = myBlockSource.SkippedDlcText;
+        }
+
+        // Before the first collect of the job has finished.
+        public bool IsStarting { get { return myBlockSource == null || (myBlockSource.IsCollecting && TotalCount == 0); } }
+
+        // Steps left this second (Zero_Construction_Time_Blocks_Per_Pass a second) and the most one tick takes.
+        private int myStepsLeft;
+        private int myStepsPerTick;
+        // A build or repair costs this much of the work budget; a block looked at in the search costs 1.
+        public const int FinishCost = 10;
+
+        // Server, each tick: works on the job with up to aBudget of the session's work budget. Returns what it spent; a
+        // finished block may take it past aBudget.
+        public int RunSteps(int aBudget)
+        {
+            if (myStepsLeft <= 0 || !myHasRunConstructionInit || !myCanConstruct || myBlockSource == null || IsPaused || myBlockSource.IsCollecting)
+                return 0;
+
+            int spent = 0;
+            int stepsThisTick = Math.Min(myStepsLeft, myStepsPerTick);
+            while (stepsThisTick > 0 && myTimeLeft <= 0 && spent < aBudget)
             {
-                checkedBlocks++;
                 if (myActiveBlock == null)
                 {
-                    myActiveBlockSlot.Reset();
-                    RepairErrors found = myBlockSource.GetActiveBlock(myInventoryHelper, myActiveBlockSlot);
-                    if (found == RepairErrors.None)
+                    if (!myBlockSource.IsSearching)
+                        myActiveBlockSlot.Reset();
+                    int left = aBudget - spent;
+                    SearchResult found = myBlockSource.GetActiveBlock(myInventoryHelper, myActiveBlockSlot, ref left);
+                    spent = aBudget - left;
+
+                    // The budget ran out part way through the queue: the search goes on next tick.
+                    if (found == SearchResult.Busy)
+                        break;
+
+                    if (found == SearchResult.Found)
                     {
                         myActiveBlock = myActiveBlockSlot;
                         myWaitSeconds = -1;
@@ -180,53 +220,70 @@ namespace AutoRepair
                     {
                         // Nothing to work on: no time is banked while waiting.
                         myTimeLeft = 0;
-
-                        // MGP may still have been scanning when the job collected (restart, pause): look once more.
-                        if (found == RepairErrors.Completed && myBlockSource.IsBuilding && !myCollectedAgainAtEnd)
-                        {
-                            myCollectedAgainAtEnd = true;
-                            RebuildQueue(false);
-                            return;
-                        }
-
-                        if (found == RepairErrors.Completed)
-                        {
-                            // Before reporting Completed, reset dents made after the repair list was made, a slice per pass.
-                            if (myBlockSource.IsRepairing && !myBlockSource.SweepDents(DentSweepBlocksPerPass))
-                                return;
-
-                            EndJob(RepairErrors.Completed);
-                            return;
-                        }
-
-                        // Nothing left can be done now (components short, or blocks hang off one that is): wait.
-                        if (Session.Instance.config.waitForComponents <= 0)
-                        {
-                            EndJob(RepairErrors.Missing_Components);
-                            return;
-                        }
-                        if (myWaitSeconds < 0)
-                        {
-                            myWaitSeconds = 0;
-                            myWaitLogged = null;
-                        }
-                        UpdateWaitSummary();
-                        if (!myWaitNoticeSent)
-                        {
-                            myWaitNoticeSent = true;
-                            TellOwner(myWaitNeed != null ? $"waiting for {myWaitNeed}" : "waiting, some blocks can't be built yet");
-                        }
-                        return;
+                        if (!NothingToDo(found, aBudget, ref spent))
+                            myStepsLeft = 0;
+                        break;
                     }
                 }
 
+                stepsThisTick--;
+                myStepsLeft--;
                 if (myTimeLeft > 0)
                     break;
 
                 FinishActiveBlock();
+                spent += FinishCost;
             }
 
             SyncBuildTimer();
+            return spent;
+        }
+
+        // The search found nothing to do now. Returns true when the job still has steps this second (the dent sweep).
+        private bool NothingToDo(SearchResult found, int aBudget, ref int spent)
+        {
+            // MGP may still have been scanning when the job collected (restart, pause): look once more.
+            if (found == SearchResult.Completed && myBlockSource.IsBuilding && !myCollectedAgainAtEnd)
+            {
+                myCollectedAgainAtEnd = true;
+                RebuildQueue(false);
+                return false;
+            }
+
+            if (found == SearchResult.Completed)
+            {
+                // Before reporting Completed, reset dents made after the repair list was made, from the work budget.
+                if (myBlockSource.IsRepairing)
+                {
+                    int left = aBudget - spent;
+                    bool swept = myBlockSource.SweepDents(ref left);
+                    spent = aBudget - left;
+                    if (!swept)
+                        return true;
+                }
+
+                EndJob(RepairErrors.Completed);
+                return false;
+            }
+
+            // Nothing left can be done now (components short, or blocks hang off one that is): wait.
+            if (Session.Instance.config.waitForComponents <= 0)
+            {
+                EndJob(RepairErrors.Missing_Components);
+                return false;
+            }
+            if (myWaitSeconds < 0)
+            {
+                myWaitSeconds = 0;
+                myWaitLogged = null;
+            }
+            UpdateWaitSummary();
+            if (!myWaitNoticeSent)
+            {
+                myWaitNoticeSent = true;
+                TellOwner(myWaitNeed != null ? $"waiting for {myWaitNeed}" : "waiting, some blocks can't be built yet");
+            }
+            return false;
         }
 
         // Builds or repairs the active block once its timer has run out.
@@ -397,8 +454,7 @@ namespace AutoRepair
             }
 
             myDoneBeforeCollect = DoneCount;
-            myBlockSource.CollectBlocks();
-            mySkippedDlcText = myBlockSource.SkippedDlcText;
+            myBlockSource.StartCollect();
             NoteProjection();
             SyncBuildTimer();
         }
@@ -430,6 +486,7 @@ namespace AutoRepair
         // Frozen (concealed) seconds don't count, so a concealed station keeps its job.
         public void PausedSecond(bool counts)
         {
+            myStepsLeft = 0;
             if (!IsPaused)
             {
                 IsPaused = true;
@@ -470,7 +527,8 @@ namespace AutoRepair
             // Creative takes nothing from cargo, so only blocked blocks make it wait.
             if (!MyAPIGateway.Session.CreativeMode)
             {
-                myBlockSource.GetMissingComponentsAll(myWaitComponents);
+                // What the search pass that found nothing counted, so the queue is not walked again here.
+                myBlockSource.GetSearchNeeds(myWaitComponents);
                 myWaitNeeded.Clear();
                 foreach (var pair in myWaitComponents)
                     myWaitNeeded[pair.Key] = pair.Value;
@@ -497,7 +555,7 @@ namespace AutoRepair
             int shown = Math.Min(3, myWaitSorted.Count);
             for (int i = 0; i < myWaitSorted.Count; i++)
             {
-                string name = ComponentName(myWaitSorted[i].Key);
+                string name = InventoryHelper.ItemName(myWaitSorted[i].Key);
                 int shortBy = myWaitSorted[i].Value;
                 int needed;
                 myWaitNeeded.TryGetValue(myWaitSorted[i].Key, out needed);
@@ -505,7 +563,7 @@ namespace AutoRepair
                 if (i == 0)
                 {
                     myWaitNeed = $"{name} x{shortBy}";
-                    int needing = myBlockSource.CountBlocksNeeding(myWaitSorted[0].Key);
+                    int needing = myBlockSource.SearchBlocksNeeding(myWaitSorted[0].Key);
                     myWaitBuilder.Append(needing == 1 ? "1 block needs " : needing + " blocks need ").Append(myWaitNeed);
                 }
                 else if (i < shown)
@@ -529,13 +587,6 @@ namespace AutoRepair
                 myWaitLogged = logText;
                 MyLog.Default.WriteLineAndConsole($"M&M job on '{Projector.CubeGrid.CustomName}' waiting for components: {logText}");
             }
-        }
-
-        private static string ComponentName(string subtype)
-        {
-            MyPhysicalItemDefinition def;
-            var id = new MyDefinitionId(typeof(MyObjectBuilder_Component), subtype);
-            return MyDefinitionManager.Static.TryGetPhysicalItemDefinition(id, out def) ? def.DisplayNameText : subtype;
         }
 
         private void Boost()
@@ -673,8 +724,7 @@ namespace AutoRepair
                             block.MoveItemsToConstructionStockpile(inventory);
                     }
 
-                    activeBlock.myMissingComponents.Clear();
-                    block.GetMissingComponents(activeBlock.myMissingComponents);
+                    BlockSource.GetMissingComponents(block, ConstructType.Repair, activeBlock.myMissingComponents);
                     if (activeBlock.myMissingComponents.Count != 0)
                     {
                         target.myLastFailReason = FailReasonType.MissingComponents;
@@ -750,8 +800,7 @@ namespace AutoRepair
             myBuilder = BuildPath.Builder;
             myBlockSource = new BlockSource(myLogic, myReader);
 
-            myBlockSource.CollectBlocks();
-            mySkippedDlcText = myBlockSource.SkippedDlcText;
+            myBlockSource.StartCollect();
             myProjectionKnown = false;
             NoteProjection();
 
@@ -767,6 +816,7 @@ namespace AutoRepair
         {
             myCanConstruct = false;
             myHasRunConstructionInit = false;
+            myStepsLeft = 0;
             myLogic.myBuiltRatio = 0;
             myHasCompletedConstruction = false;
 

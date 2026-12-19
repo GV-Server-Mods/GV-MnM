@@ -39,10 +39,19 @@ namespace AutoRepair
         OverLimit,
     }
 
+    // What one search step found: a block to work on, nothing to do now, nothing left, or the budget ran out part way.
+    public enum SearchResult
+    {
+        Found,
+        Waiting,
+        Completed,
+        Busy,
+    }
+
     public class ActiveBlock
     {
         public BlockToConstruct myBlockToConstruct = null;
-        public Dictionary<string, int> myMissingComponents = new Dictionary<string, int>();
+        public Dictionary<MyDefinitionId, int> myMissingComponents = new Dictionary<MyDefinitionId, int>(MyDefinitionId.Comparer);
         public List<IMyInventory> myInventories = new List<IMyInventory>();
         public float myBuildTime;
         public void Initialize(BlockToConstruct aBlockToConstruct, float aBuildTime)
@@ -61,7 +70,6 @@ namespace AutoRepair
         }
         public void UpdateMissingComponents()
         {
-            myMissingComponents.Clear();
             BlockSource.GetMissingComponents(myBlockToConstruct.myBlock, myBlockToConstruct.myConstructType, myMissingComponents);
         }
 
@@ -104,7 +112,7 @@ namespace AutoRepair
             myMGPBlockLocation = aBlockToConstruct.myMGPBlockLocation;
         }
 
-        public void GetMissingComponents(Dictionary<string, int> someMissingComponents)
+        public void GetMissingComponents(Dictionary<MyDefinitionId, int> someMissingComponents)
         {
             BlockSource.GetMissingComponents(myBlock, myConstructType, someMissingComponents);
         }
@@ -118,14 +126,23 @@ namespace AutoRepair
         bool IsBuilding { get; }
         bool IsRepairing { get; }
 
+        // Starts a collect; Job.RunCollect runs it a slice per tick (CollectStep) until IsCollecting is false.
+        void StartCollect();
+        bool CollectStep();
+        bool IsCollecting { get; }
         void CollectBlocks();
-        RepairErrors GetActiveBlock(InventoryHelper anInventoryHelper, ActiveBlock anActiveBlock);
-        bool SweepDents(int maxBlocks);
+        // Looks at queued blocks until one can be done now, at a cost of 1 from aBudget each; a pass the budget cuts short
+        // goes on at the next call (IsSearching).
+        SearchResult GetActiveBlock(InventoryHelper anInventoryHelper, ActiveBlock anActiveBlock, ref int aBudget);
+        bool IsSearching { get; }
+        // What the last pass that found nothing counted: each component the blocks need, and how many blocks need it.
+        void GetSearchNeeds(Dictionary<MyDefinitionId, int> someNeeds);
+        int SearchBlocksNeeding(MyDefinitionId aComponent);
+        bool SweepDents(ref int aBudget);
 
         // Seconds the queued blocks still take; the job adds the block it is on.
         float QueueSeconds { get; }
-        void GetMissingComponentsAll(Dictionary<string, int> someMissingComponents);
-        int CountBlocksNeeding(string aComponent);
+        void GetMissingComponentsAll(Dictionary<MyDefinitionId, int> someMissingComponents);
         bool Requeue(BlockToConstruct aBlock, bool countsAsTry);
         // A build the game refused for a limit stays out of every later collect of this blueprint.
         void SetAsideOverLimit(BlockToConstruct aBlock);
@@ -205,7 +222,7 @@ namespace AutoRepair
 
         private static CellKey KeyOf(BlockToConstruct aBlock)
         {
-            return new CellKey(aBlock.myMGPBlockLocation.HasValue ? aBlock.myMGPBlockLocation.Value.GridIndex : -1, aBlock.myBlock.Min);
+            return new CellKey(GridOf(aBlock), aBlock.myBlock.Min);
         }
 
         public void SetAsideOverLimit(BlockToConstruct aBlock)
@@ -222,51 +239,25 @@ namespace AutoRepair
         // without a word after their timer. Listed on the panel.
         public string SkippedDlcText { get; private set; }
         private List<string> mySkippedDlcNames = new List<string>();
+        private int mySkippedDlc;
+        private ulong myDlcOwner;
 
-        protected void SetAsideDlcBlocks()
+        private bool IsMissingDlc(BlockToConstruct aBlock)
         {
-            SkippedDlcText = null;
-            // Only the server knows other players' DLCs.
-            if (!MyAPIGateway.Session.IsServer)
-                return;
+            if (myDlcOwner == 0 || MyAPIGateway.DLC.HasDefinitionDLC(aBlock.myBlock.BlockDefinition, myDlcOwner))
+                return false;
 
-            ulong ownerSteamId = MyAPIGateway.Players.TryGetSteamId(Projector.OwnerId);
-            if (ownerSteamId == 0 || myFoundBlocks.Count == 0)
-                return;
-
-            mySkippedDlcNames.Clear();
-            int skipped = 0;
-            int count = myFoundBlocks.Count;
-            for (int i = 0; i < count; i++)
-            {
-                BlockToConstruct block = QueueTake();
-                if (block.myConstructType == ConstructType.Build && !MyAPIGateway.DLC.HasDefinitionDLC(block.myBlock.BlockDefinition, ownerSteamId))
-                {
-                    skipped++;
-                    string name = block.myBlock.BlockDefinition.DisplayNameText;
-                    if (mySkippedDlcNames.Count < 3 && !mySkippedDlcNames.Contains(name))
-                        mySkippedDlcNames.Add(name);
-                    continue;
-                }
-                QueueAdd(block);
-            }
-
-            if (skipped > 0)
-                SkippedDlcText = $"{(skipped == 1 ? "1 block needs" : skipped + " blocks need")} a DLC the owner doesn't have: {string.Join(", ", mySkippedDlcNames)}";
-        }
-
-        protected bool AppendDamagedBlock(IMySlimBlock block)
-        {
-            if (!block.IsFullIntegrity || block.HasDeformation)
-                myRepairList.Add(new BlockToConstruct(block, ConstructType.Repair, null));
-
-            return false;
+            mySkippedDlc++;
+            string name = aBlock.myBlock.BlockDefinition.DisplayNameText;
+            if (mySkippedDlcNames.Count < 3 && !mySkippedDlcNames.Contains(name))
+                mySkippedDlcNames.Add(name);
+            return true;
         }
 
         private List<BlockToConstruct> myRepairList = new List<BlockToConstruct>();
-        private Queue<BlockToConstruct> myBuildScratch = new Queue<BlockToConstruct>();
         private List<BlockToConstruct> myBuildList = new List<BlockToConstruct>();
         private List<int> myWalkOrder = new List<int>();
+        private List<bool> mySeen = new List<bool>();
         private Dictionary<CellKey, int> myCellOwner = new Dictionary<CellKey, int>();
         private static readonly Vector3I[] ourNeighbors = { Vector3I.Right, Vector3I.Left, Vector3I.Up, Vector3I.Down, Vector3I.Forward, Vector3I.Backward };
 
@@ -313,70 +304,6 @@ namespace AutoRepair
             myRepairList.SortNoAlloc(CompareRepairOrder);
         }
 
-        // Cells are per grid, so with MGP each subgrid is walked on its own.
-        private void OrderOutward()
-        {
-            int count = myBuildList.Count;
-            myWalkOrder.Clear();
-            if (count < 2)
-            {
-                if (count == 1)
-                    myWalkOrder.Add(0);
-                return;
-            }
-
-            myCellOwner.Clear();
-            for (int i = 0; i < count; i++)
-            {
-                BlockToConstruct build = myBuildList[i];
-                int grid = build.myMGPBlockLocation.HasValue ? build.myMGPBlockLocation.Value.GridIndex : -1;
-                Vector3I min = build.myBlock.Min;
-                Vector3I max = build.myBlock.Max;
-                for (int x = min.X; x <= max.X; x++)
-                    for (int y = min.Y; y <= max.Y; y++)
-                        for (int z = min.Z; z <= max.Z; z++)
-                            myCellOwner[new CellKey(grid, new Vector3I(x, y, z))] = i;
-            }
-
-            bool[] seen = new bool[count];
-            for (int i = 0; i < count; i++)
-            {
-                if (myBuildList[i].myTouchesBuilt)
-                {
-                    seen[i] = true;
-                    myWalkOrder.Add(i);
-                }
-            }
-
-            for (int head = 0; head < myWalkOrder.Count; head++)
-            {
-                BlockToConstruct build = myBuildList[myWalkOrder[head]];
-                int grid = build.myMGPBlockLocation.HasValue ? build.myMGPBlockLocation.Value.GridIndex : -1;
-                Vector3I min = build.myBlock.Min;
-                Vector3I max = build.myBlock.Max;
-                for (int x = min.X; x <= max.X; x++)
-                    for (int y = min.Y; y <= max.Y; y++)
-                        for (int z = min.Z; z <= max.Z; z++)
-                        {
-                            Vector3I cell = new Vector3I(x, y, z);
-                            for (int n = 0; n < ourNeighbors.Length; n++)
-                            {
-                                int other;
-                                if (myCellOwner.TryGetValue(new CellKey(grid, cell + ourNeighbors[n]), out other) && !seen[other])
-                                {
-                                    seen[other] = true;
-                                    myWalkOrder.Add(other);
-                                }
-                            }
-                        }
-            }
-
-            for (int i = 0; i < count; i++)
-            {
-                if (!seen[i])
-                    myWalkOrder.Add(i);
-            }
-        }
         // Seconds, with fractions: the job carries them from block to block, so short blocks share a second.
         static public float GetBlockBuildTime(MyDefinitionBase aDefinition, float aWelderSpeed, bool isBoosted)
         {
@@ -407,113 +334,297 @@ namespace AutoRepair
         }
 
 
-        public static void GetMissingComponents(IMySlimBlock aBlock, ConstructType aConstructType, Dictionary<string, int> someMissingComponents, bool shouldClearComponents = true)
+        private static readonly List<MyDefinitionId> ourStockpileScratch = new List<MyDefinitionId>();
+        private static readonly Dictionary<MyDefinitionId, int> ourBlockScratch = new Dictionary<MyDefinitionId, int>(MyDefinitionId.Comparer);
+
+        public static void AddAmount(Dictionary<MyDefinitionId, int> someAmounts, MyDefinitionId anId, int anAmount)
         {
-            if (shouldClearComponents)
-                someMissingComponents.Clear();
+            int had;
+            someAmounts.TryGetValue(anId, out had);
+            someAmounts[anId] = had + anAmount;
+        }
+
+        // A build needs its whole component list. A repair needs what its stack lacks less what its stockpile holds, counted
+        // as IMySlimBlock.GetMissingComponents does but by item id.
+        public static void GetMissingComponents(IMySlimBlock aBlock, ConstructType aConstructType, Dictionary<MyDefinitionId, int> someMissingComponents)
+        {
+            someMissingComponents.Clear();
+            MyCubeBlockDefinition cubeDef = aBlock.BlockDefinition as MyCubeBlockDefinition;
+            if (cubeDef == null || cubeDef.Components == null)
+                return;
 
             if (aConstructType == ConstructType.Build)
             {
-                MyCubeBlockDefinition cubeDef = aBlock.BlockDefinition as MyCubeBlockDefinition;
                 foreach (var item in cubeDef.Components)
-                {
-                    if (someMissingComponents.ContainsKey(item.Definition.Id.SubtypeName))
-                        someMissingComponents[item.Definition.Id.SubtypeName] += item.Count;
-                    else
-                        someMissingComponents.Add(item.Definition.Id.SubtypeName, item.Count);
-                }
+                    AddAmount(someMissingComponents, item.Definition.Id, item.Count);
+                return;
             }
-            else
+
+            IMyComponentStack stack = aBlock.ComponentStack;
+            bool dismounted = stack.IsFullyDismounted;
+            for (int i = 0; i < cubeDef.Components.Length; i++)
             {
-                aBlock.GetMissingComponents(someMissingComponents);
+                var item = cubeDef.Components[i];
+                int missing = dismounted ? item.Count : item.Count - stack.GetComponentStackInfo(i).MountedCount;
+                if (missing > 0)
+                    AddAmount(someMissingComponents, item.Definition.Id, missing);
             }
+
+            if (someMissingComponents.Count == 0)
+                return;
+
+            ourStockpileScratch.Clear();
+            foreach (var pair in someMissingComponents)
+                ourStockpileScratch.Add(pair.Key);
+            foreach (var id in ourStockpileScratch)
+            {
+                int left = someMissingComponents[id] - aBlock.GetConstructionStockpileItemAmount(id);
+                if (left > 0)
+                    someMissingComponents[id] = left;
+                else
+                    someMissingComponents.Remove(id);
+            }
+            ourStockpileScratch.Clear();
         }
-        public void GetMissingComponentsAll(Dictionary<string, int> someMissingComponents)
+
+        public void GetMissingComponentsAll(Dictionary<MyDefinitionId, int> someMissingComponents)
         {
             someMissingComponents.Clear();
             foreach (var block in myFoundBlocks)
             {
-                BlockSource.GetMissingComponents(block.myBlock, block.myConstructType, someMissingComponents, false);
+                GetMissingComponents(block.myBlock, block.myConstructType, ourBlockScratch);
+                foreach (var pair in ourBlockScratch)
+                    AddAmount(someMissingComponents, pair.Key, pair.Value);
             }
+            ourBlockScratch.Clear();
         }
 
-        private Dictionary<string, int> myNeedingScratch = new Dictionary<string, int>();
+        // The collect runs in slices (Job.RunCollect), so Activate's scan spreads over the start delay and no tick looks at a
+        // whole grid: copying a grid's block list is the only step that touches every block at once.
+        private enum CollectStage { Done, Repairs, Builds, MapCells, Seeds, Walk, Rest, Queue }
+        private CollectStage myStage = CollectStage.Done;
+        private List<IMySlimBlock> myScanBlocks = new List<IMySlimBlock>();
+        private List<ProjectedCell> myCells = new List<ProjectedCell>();
+        private int myIndex;
+        private int mySlice;
+        public const int CollectSliceMin = 200;
+        public const int CollectSliceTicks = 300;
 
-        public int CountBlocksNeeding(string aComponent)
-        {
-            int count = 0;
-            foreach (var block in myFoundBlocks)
-            {
-                GetMissingComponents(block.myBlock, block.myConstructType, myNeedingScratch);
-                if (myNeedingScratch.ContainsKey(aComponent))
-                    count++;
-            }
-            return count;
-        }
+        public bool IsCollecting { get { return myStage != CollectStage.Done; } }
 
-        protected void CollectBlocksRepair()
-        {
-            myCubeGridsScratchpad.Clear();
-            MyAPIGateway.GridGroups.GetGroup(Projector.CubeGrid, GridLinkTypeEnum.Mechanical, myCubeGridsScratchpad);
-
-            foreach (var grid in myCubeGridsScratchpad)
-            {
-                grid.GetBlocks(null, AppendDamagedBlock);
-            }
-        }
-
-        public void CollectBlocks()
+        public void StartCollect()
         {
             myFoundBlocks.Clear();
             myQueueSeconds = 0f;
+            myPassLeft = -1;
             myDentSweep.Clear();
             myDentSweepIndex = -1;
-
             myRepairList.Clear();
+            myBuildList.Clear();
+            myScanBlocks.Clear();
+            myCells.Clear();
+            mySkippedDlcNames.Clear();
+            mySkippedDlc = 0;
+            myDlcOwner = 0;
+            myIndex = 0;
+
             if (IsRepairing)
             {
-                CollectBlocksRepair();
-                SortRepairs();
-                for (int i = 0; i < myRepairList.Count; i++)
-                    QueueAdd(myRepairList[i]);
-                myRepairList.Clear();
+                myCubeGridsScratchpad.Clear();
+                MyAPIGateway.GridGroups.GetGroup(Projector.CubeGrid, GridLinkTypeEnum.Mechanical, myCubeGridsScratchpad);
+                foreach (var grid in myCubeGridsScratchpad)
+                    grid.GetBlocks(myScanBlocks);
+                myCubeGridsScratchpad.Clear();
             }
-
-            myBuildList.Clear();
             if (IsBuilding)
             {
-                myBuildScratch.Clear();
-                Reader.CollectBlocks(Projector, myBuildScratch);
-                while (myBuildScratch.Count > 0)
-                    myBuildList.Add(myBuildScratch.Dequeue());
-                OrderOutward();
-                for (int i = 0; i < myWalkOrder.Count; i++)
-                {
-                    BlockToConstruct build = myBuildList[myWalkOrder[i]];
-                    if (myOverLimit.Count == 0 || !myOverLimit.Contains(KeyOf(build)))
-                        QueueAdd(build);
-                }
-                myBuildList.Clear();
+                Reader.ListCells(Projector, myCells);
+                // Only the server knows other players' DLCs.
+                if (MyAPIGateway.Session.IsServer)
+                    myDlcOwner = MyAPIGateway.Players.TryGetSteamId(Projector.OwnerId);
             }
 
-            SetAsideDlcBlocks();
+            // Big grids take bigger slices, so the collect ends within CollectSliceTicks.
+            mySlice = Math.Max(CollectSliceMin, (myScanBlocks.Count + 2 * myCells.Count) / CollectSliceTicks);
+            myStage = CollectStage.Repairs;
+        }
+
+        // The whole collect at once, for Check Missing Comps.
+        public void CollectBlocks()
+        {
+            StartCollect();
+            while (IsCollecting)
+                CollectStep(int.MaxValue);
+        }
+
+        // One slice of the collect. Returns true when it has finished.
+        public bool CollectStep()
+        {
+            return CollectStep(mySlice);
+        }
+
+        private bool CollectStep(int items)
+        {
+            while (items > 0 && myStage != CollectStage.Done)
+            {
+                switch (myStage)
+                {
+                    case CollectStage.Repairs:
+                        for (; myIndex < myScanBlocks.Count && items > 0; myIndex++, items--)
+                        {
+                            IMySlimBlock block = myScanBlocks[myIndex];
+                            if (!block.IsDestroyed && (!block.IsFullIntegrity || block.HasDeformation))
+                                myRepairList.Add(new BlockToConstruct(block, ConstructType.Repair, null));
+                        }
+                        if (myIndex < myScanBlocks.Count)
+                            break;
+                        myScanBlocks.Clear();
+                        SortRepairs();
+                        for (int i = 0; i < myRepairList.Count; i++)
+                            QueueAdd(myRepairList[i]);
+                        myRepairList.Clear();
+                        NextStage(CollectStage.Builds);
+                        break;
+
+                    case CollectStage.Builds:
+                        for (; myIndex < myCells.Count && items > 0; myIndex++, items--)
+                        {
+                            BlockToConstruct build = Reader.CheckCell(Projector, myCells[myIndex]);
+                            if (build != null)
+                                myBuildList.Add(build);
+                        }
+                        if (myIndex < myCells.Count)
+                            break;
+                        myCells.Clear();
+                        myWalkOrder.Clear();
+                        myCellOwner.Clear();
+                        mySeen.Clear();
+                        NextStage(CollectStage.MapCells);
+                        break;
+
+                    case CollectStage.MapCells:
+                        for (; myIndex < myBuildList.Count && items > 0; myIndex++, items--)
+                        {
+                            BlockToConstruct build = myBuildList[myIndex];
+                            int grid = GridOf(build);
+                            Vector3I min = build.myBlock.Min;
+                            Vector3I max = build.myBlock.Max;
+                            for (int x = min.X; x <= max.X; x++)
+                                for (int y = min.Y; y <= max.Y; y++)
+                                    for (int z = min.Z; z <= max.Z; z++)
+                                        myCellOwner[new CellKey(grid, new Vector3I(x, y, z))] = myIndex;
+                            mySeen.Add(false);
+                        }
+                        if (myIndex < myBuildList.Count)
+                            break;
+                        NextStage(CollectStage.Seeds);
+                        break;
+
+                    case CollectStage.Seeds:
+                        for (; myIndex < myBuildList.Count && items > 0; myIndex++, items--)
+                        {
+                            if (myBuildList[myIndex].myTouchesBuilt)
+                            {
+                                mySeen[myIndex] = true;
+                                myWalkOrder.Add(myIndex);
+                            }
+                        }
+                        if (myIndex < myBuildList.Count)
+                            break;
+                        NextStage(CollectStage.Walk);
+                        break;
+
+                    // Build outward: breadth first from the blocks that touch what is built, so each block touches a built
+                    // block or one earlier in the order.
+                    case CollectStage.Walk:
+                        for (; myIndex < myWalkOrder.Count && items > 0; myIndex++, items--)
+                            WalkFrom(myBuildList[myWalkOrder[myIndex]]);
+                        if (myIndex < myWalkOrder.Count)
+                            break;
+                        NextStage(CollectStage.Rest);
+                        break;
+
+                    case CollectStage.Rest:
+                        for (; myIndex < myBuildList.Count && items > 0; myIndex++, items--)
+                        {
+                            if (!mySeen[myIndex])
+                                myWalkOrder.Add(myIndex);
+                        }
+                        if (myIndex < myBuildList.Count)
+                            break;
+                        myCellOwner.Clear();
+                        mySeen.Clear();
+                        NextStage(CollectStage.Queue);
+                        break;
+
+                    case CollectStage.Queue:
+                        for (; myIndex < myWalkOrder.Count && items > 0; myIndex++, items--)
+                        {
+                            BlockToConstruct build = myBuildList[myWalkOrder[myIndex]];
+                            if ((myOverLimit.Count == 0 || !myOverLimit.Contains(KeyOf(build))) && !IsMissingDlc(build))
+                                QueueAdd(build);
+                        }
+                        if (myIndex < myWalkOrder.Count)
+                            break;
+                        FinishCollect();
+                        break;
+                }
+            }
+            return myStage == CollectStage.Done;
+        }
+
+        private void NextStage(CollectStage aStage)
+        {
+            myStage = aStage;
+            myIndex = 0;
+        }
+
+        private void FinishCollect()
+        {
+            myBuildList.Clear();
+            myWalkOrder.Clear();
+            SkippedDlcText = mySkippedDlc == 0 ? null
+                : $"{(mySkippedDlc == 1 ? "1 block needs" : mySkippedDlc + " blocks need")} a DLC the owner doesn't have: {string.Join(", ", mySkippedDlcNames)}";
             TotalBlocks = myFoundBlocks.Count;
+            NextStage(CollectStage.Done);
+        }
+
+        private static int GridOf(BlockToConstruct aBlock)
+        {
+            return aBlock.myMGPBlockLocation.HasValue ? aBlock.myMGPBlockLocation.Value.GridIndex : -1;
+        }
+
+        // Cells are per grid, so with MGP each subgrid is walked on its own.
+        private void WalkFrom(BlockToConstruct aBuild)
+        {
+            int grid = GridOf(aBuild);
+            Vector3I min = aBuild.myBlock.Min;
+            Vector3I max = aBuild.myBlock.Max;
+            for (int x = min.X; x <= max.X; x++)
+                for (int y = min.Y; y <= max.Y; y++)
+                    for (int z = min.Z; z <= max.Z; z++)
+                    {
+                        Vector3I cell = new Vector3I(x, y, z);
+                        for (int n = 0; n < ourNeighbors.Length; n++)
+                        {
+                            int other;
+                            if (myCellOwner.TryGetValue(new CellKey(grid, cell + ourNeighbors[n]), out other) && !mySeen[other])
+                            {
+                                mySeen[other] = true;
+                                myWalkOrder.Add(other);
+                            }
+                        }
+                    }
         }
 
         // Dent sweep before a job reports Completed: blocks dented after Activate never joined the repair list. Bones only,
-        // no components. Returns true once every armor block has been looked at.
+        // no components. The grids' block lists are copied once; DentsPerWork blocks are looked at for each unit of the
+        // budget. Returns true once every block has been looked at.
         private List<IMySlimBlock> myDentSweep = new List<IMySlimBlock>();
         private int myDentSweepIndex = -1;
+        public const int DentsPerWork = 4;
 
-        private bool AppendDeformableBlock(IMySlimBlock block)
-        {
-            var def = block.BlockDefinition as MyCubeBlockDefinition;
-            if (def != null && def.UsesDeformation)
-                myDentSweep.Add(block);
-            return false;
-        }
-
-        public bool SweepDents(int maxBlocks)
+        public bool SweepDents(ref int aBudget)
         {
             if (myDentSweepIndex < 0)
             {
@@ -521,17 +632,19 @@ namespace AutoRepair
                 myCubeGridsScratchpad.Clear();
                 MyAPIGateway.GridGroups.GetGroup(Projector.CubeGrid, GridLinkTypeEnum.Mechanical, myCubeGridsScratchpad);
                 foreach (var grid in myCubeGridsScratchpad)
-                    grid.GetBlocks(null, AppendDeformableBlock);
+                    grid.GetBlocks(myDentSweep);
                 myDentSweepIndex = 0;
             }
 
-            int end = Math.Min(myDentSweep.Count, myDentSweepIndex + maxBlocks);
+            int end = Math.Min(myDentSweep.Count, myDentSweepIndex + Math.Max(0, aBudget) * DentsPerWork);
+            aBudget -= (end - myDentSweepIndex + DentsPerWork - 1) / DentsPerWork;
             for (; myDentSweepIndex < end; myDentSweepIndex++)
             {
                 IMySlimBlock block = myDentSweep[myDentSweepIndex];
                 if (block.IsDestroyed || block.CubeGrid == null || block.CubeGrid.Closed)
                     continue;
-                if (block.HasDeformation)
+                var def = block.BlockDefinition as MyCubeBlockDefinition;
+                if (def != null && def.UsesDeformation && block.HasDeformation)
                     block.FixBones(0, float.MaxValue);
             }
 
@@ -542,15 +655,64 @@ namespace AutoRepair
             return true;
         }
 
+        // The search pass: entries of the queue still to look at (-1 when no pass is open), and what the blocks it put back
+        // need, for the wait summary.
+        private int myPassLeft = -1;
+        private Dictionary<MyDefinitionId, int> myPassNeeds = new Dictionary<MyDefinitionId, int>(MyDefinitionId.Comparer);
+        private Dictionary<MyDefinitionId, int> myPassBlocks = new Dictionary<MyDefinitionId, int>(MyDefinitionId.Comparer);
+        private Dictionary<MyDefinitionId, int> myCandidateNeeds = new Dictionary<MyDefinitionId, int>(MyDefinitionId.Comparer);
+        private Dictionary<MyDefinitionId, int> mySearchNeeds = new Dictionary<MyDefinitionId, int>(MyDefinitionId.Comparer);
+        private Dictionary<MyDefinitionId, int> mySearchBlocks = new Dictionary<MyDefinitionId, int>(MyDefinitionId.Comparer);
+
+        public bool IsSearching { get { return myPassLeft >= 0; } }
+
+        public void GetSearchNeeds(Dictionary<MyDefinitionId, int> someNeeds)
+        {
+            someNeeds.Clear();
+            foreach (var pair in mySearchNeeds)
+                someNeeds[pair.Key] = pair.Value;
+        }
+
+        public int SearchBlocksNeeding(MyDefinitionId aComponent)
+        {
+            int count;
+            mySearchBlocks.TryGetValue(aComponent, out count);
+            return count;
+        }
+
+        // A block goes back in the queue; its needs count toward the summary. TryActivate already listed them unless the
+        // block changed type since.
+        private void RequeueSearched(BlockToConstruct aBlock, bool needsListed)
+        {
+            if (!needsListed)
+                GetMissingComponents(aBlock.myBlock, aBlock.myConstructType, myCandidateNeeds);
+            foreach (var pair in myCandidateNeeds)
+            {
+                AddAmount(myPassNeeds, pair.Key, pair.Value);
+                AddAmount(myPassBlocks, pair.Key, 1);
+            }
+            QueueAdd(aBlock);
+        }
+
         // One pass over the queue: the first block that can be done now becomes the active block, with the inventories
         // holding its components. The others go to the back of the queue.
-        public RepairErrors GetActiveBlock(InventoryHelper anInventoryHelper, ActiveBlock anActiveBlock)
+        public SearchResult GetActiveBlock(InventoryHelper anInventoryHelper, ActiveBlock anActiveBlock, ref int aBudget)
         {
-            int maxIterations = myFoundBlocks.Count;
-            while (myFoundBlocks.Count > 0 && maxIterations > 0)
+            if (myPassLeft < 0)
             {
-                maxIterations--;
+                myPassLeft = myFoundBlocks.Count;
+                myPassNeeds.Clear();
+                myPassBlocks.Clear();
+            }
+
+            while (myFoundBlocks.Count > 0 && myPassLeft > 0)
+            {
+                if (aBudget <= 0)
+                    return SearchResult.Busy;
+                aBudget--;
+                myPassLeft--;
                 BlockToConstruct block = QueueTake();
+                bool needsListed = false;
 
                 switch (block.myConstructType)
                 {
@@ -562,7 +724,8 @@ namespace AutoRepair
                         if (Reader.CanBuild(Projector, block))
                         {
                             if (TryActivate(block, anInventoryHelper, anActiveBlock))
-                                return RepairErrors.None;
+                                return Found();
+                            needsListed = true;
                         }
                         else
                         {
@@ -576,13 +739,14 @@ namespace AutoRepair
                             block.myBlock = started;
                             block.myConstructType = ConstructType.Repair;
                             block.myLastFailReason = FailReasonType.ConvertBuildToRepair;
+                            needsListed = false;
                         }
 
                         // Welded fully by someone else since it was queued: nothing left to do.
                         if (block.myConstructType == ConstructType.Build && Reader.IsFullyBuilt(Projector, block))
                             break;
 
-                        QueueAdd(block);
+                        RequeueSearched(block, needsListed);
                         break;
                     case ConstructType.Repair:
                         if (Reader.ShouldChangeRepairToBuild(Projector, block))
@@ -592,21 +756,40 @@ namespace AutoRepair
                         }
                         else if (TryActivate(block, anInventoryHelper, anActiveBlock))
                         {
-                            return RepairErrors.None;
+                            return Found();
                         }
+                        else
+                            needsListed = true;
 
-                        QueueAdd(block);
+                        RequeueSearched(block, needsListed);
                         break;
                 }
             }
 
             // We looped all the way around. We are out of blocks at this time.
-            return myFoundBlocks.Count > 0 ? RepairErrors.Missing_Components : RepairErrors.Completed;
+            myPassLeft = -1;
+            var swap = mySearchNeeds;
+            mySearchNeeds = myPassNeeds;
+            myPassNeeds = swap;
+            swap = mySearchBlocks;
+            mySearchBlocks = myPassBlocks;
+            myPassBlocks = swap;
+            return myFoundBlocks.Count > 0 ? SearchResult.Waiting : SearchResult.Completed;
+        }
+
+        private SearchResult Found()
+        {
+            myPassLeft = -1;
+            return SearchResult.Found;
         }
 
         private bool TryActivate(BlockToConstruct aBlock, InventoryHelper anInventoryHelper, ActiveBlock anActiveBlock)
         {
             aBlock.GetMissingComponents(anActiveBlock.myMissingComponents);
+            myCandidateNeeds.Clear();
+            foreach (var pair in anActiveBlock.myMissingComponents)
+                myCandidateNeeds[pair.Key] = pair.Value;
+
             if (anInventoryHelper.GetInventoriesContainingMissingComponents(Projector.CubeGrid, anActiveBlock.myMissingComponents, anActiveBlock.myInventories))
             {
                 anActiveBlock.Initialize(aBlock, GetBlockBuildTime(aBlock.myBlock, aBlock.myConstructType));

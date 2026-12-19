@@ -31,10 +31,18 @@ namespace AutoRepair
         private int viewPingTicks;
         private const int ViewPingFrames = 60;
 
-        // Server: every M&M runs once a second. They are spread over the 60 ticks of a second, so each tick runs a sixtieth.
-        private List<Logic>[] secondBuckets = new List<Logic>[60];
+        // Server: only M&Ms with a running job are here; an idle one costs nothing. Each runs its second on its own tick of the
+        // 60, and all of them share one work budget per tick (Work_Per_Tick).
+        private List<Logic> working = new List<Logic>();
         private int secondTick;
-        private int nextBucket;
+        private int nextLoopTick;
+        private int nextWorker;
+        // The work spent in the last tick.
+        public int TickWork;
+
+        // Idle M&Ms whose start state is worked out on the next tick. Ownership events may come off the game thread.
+        private List<Logic> pendingChecks = new List<Logic>();
+        private List<Logic> checkScratch = new List<Logic>();
 
         // Color Blocks runs on the game thread, a slice of blocks per tick, one press per projector per cooldown.
         private class ColorJob
@@ -101,7 +109,10 @@ namespace AutoRepair
             try
             {
                 if (MyAPIGateway.Session.IsServer)
-                    RunSecondBucket();
+                {
+                    RunStartChecks();
+                    RunWorking();
+                }
 
                 if (colorJobs.Count > 0)
                     RunColorJobs();
@@ -118,34 +129,88 @@ namespace AutoRepair
             }
         }
 
-        public void AddMnM(Logic logic)
+        // A job started: the M&M joins the loop. It leaves on the first tick after its job ends.
+        public void AddWorking(Logic logic)
         {
-            var bucket = secondBuckets[nextBucket] ?? (secondBuckets[nextBucket] = new List<Logic>());
-            nextBucket = (nextBucket + 1) % secondBuckets.Length;
-            if (!bucket.Contains(logic))
-                bucket.Add(logic);
+            if (logic.InLoop)
+                return;
+            logic.InLoop = true;
+            logic.LoopTick = nextLoopTick;
+            nextLoopTick = (nextLoopTick + 1) % 60;
+            working.Add(logic);
         }
 
-        private void RunSecondBucket()
+        public void QueueStartCheck(Logic logic)
         {
-            var bucket = secondBuckets[secondTick];
-            secondTick = (secondTick + 1) % secondBuckets.Length;
-            if (bucket == null)
-                return;
-
-            for (int i = bucket.Count - 1; i >= 0; i--)
+            lock (pendingChecks)
             {
-                Logic logic = bucket[i];
-                if (logic.Projector == null || logic.Projector.MarkedForClose || logic.Projector.Closed)
-                {
-                    bucket.RemoveAtFast(i);
-                    continue;
-                }
-                logic.RunSecond();
+                if (!pendingChecks.Contains(logic))
+                    pendingChecks.Add(logic);
             }
         }
 
-        // While this player has an M&M's terminal open, the server sends them its info text.
+        private void RunStartChecks()
+        {
+            lock (pendingChecks)
+            {
+                if (pendingChecks.Count == 0)
+                    return;
+                checkScratch.AddRange(pendingChecks);
+                pendingChecks.Clear();
+            }
+
+            foreach (var logic in checkScratch)
+                logic.RefreshIdle();
+            checkScratch.Clear();
+        }
+
+        private void RunWorking()
+        {
+            int tick = secondTick;
+            secondTick = (secondTick + 1) % 60;
+            TickWork = 0;
+
+            for (int i = working.Count - 1; i >= 0; i--)
+            {
+                Logic logic = working[i];
+                if (!logic.IsJobRunning || logic.Projector.MarkedForClose || logic.Projector.Closed)
+                {
+                    logic.InLoop = false;
+                    working.RemoveAtFast(i);
+                }
+            }
+
+            int count = working.Count;
+            if (count == 0)
+                return;
+
+            for (int i = 0; i < count; i++)
+            {
+                if (working[i].LoopTick == tick)
+                    working[i].RunSecond();
+            }
+
+            for (int i = 0; i < count; i++)
+                working[i].RunCollect();
+
+            // One budget for all of them; the first M&M it did not reach goes first next tick.
+            int budget = config.workPerTick;
+            int start = nextWorker < count ? nextWorker : 0;
+            for (int n = 0; n < count; n++)
+            {
+                int i = (start + n) % count;
+                if (budget <= 0)
+                {
+                    nextWorker = i;
+                    break;
+                }
+                int spent = working[i].RunSteps(budget);
+                budget -= spent;
+                TickWork += spent;
+            }
+        }
+
+        // While this player has an M&M's terminal open, the server sends them its info text and works out its start state.
         private void PingViewedBlock()
         {
             if (current == null)
@@ -157,7 +222,9 @@ namespace AutoRepair
                 return;
             }
 
-            if (!MyAPIGateway.Session.IsServer)
+            if (MyAPIGateway.Session.IsServer)
+                GetLogic(current)?.RefreshIdle();
+            else
                 Comms.SendControlPanelUpdate(current.EntityId);
         }
 

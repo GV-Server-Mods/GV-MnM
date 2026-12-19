@@ -15,12 +15,24 @@ namespace AutoRepair
         Vanilla,
     }
 
+    // One projected block for the collect to look at: the block itself (vanilla) or where it is in MGP's preview.
+    public struct ProjectedCell
+    {
+        public IMySlimBlock Block;
+        public IMyCubeGrid Preview;
+        public int Grid;
+        public Vector3I Position;
+        public bool TouchesBuilt;
+    }
+
     // Lists the projected blocks and says which can be built now. The search loop in BlockSource asks it; nothing else
     // in the job knows how the projection is read.
     public interface IProjectionReader
     {
-        // Adds every projected block worth building now or later, as Build entries.
-        void CollectBlocks(IMyProjector aProjector, Queue<BlockToConstruct> someFoundBlocks);
+        // Lists the projected blocks to look at; a cheap copy, so the collect can check them in slices.
+        void ListCells(IMyProjector aProjector, List<ProjectedCell> someCells);
+        // A Build entry for the cell when it is worth building now or later, else null.
+        BlockToConstruct CheckCell(IMyProjector aProjector, ProjectedCell aCell);
         bool CanBuild(IMyProjector aProjector, BlockToConstruct aBlock);
         // The real block, when someone started welding a queued build: the job finishes it as a repair. Null otherwise.
         IMySlimBlock GetStartedBlock(IMyProjector aProjector, BlockToConstruct aBlock);
@@ -111,7 +123,7 @@ namespace AutoRepair
             return Agent.GetBlockState(aProjector.EntityId, aBlock.myMGPBlockLocation.Value.GridIndex, aBlock.myMGPBlockLocation.Value.Position);
         }
 
-        public void CollectBlocks(IMyProjector aProjector, Queue<BlockToConstruct> someFoundBlocks)
+        public void ListCells(IMyProjector aProjector, List<ProjectedCell> someCells)
         {
             myBlockStatesScratchpad.Clear();
             var subgridCount = Agent.GetSubgridCount(aProjector.EntityId);
@@ -126,17 +138,28 @@ namespace AutoRepair
 
                 foreach (var state in myBlockStatesScratchpad)
                 {
-                    var block = previewGrid.GetCubeBlock(state.Key);
-                    if (block == null)
-                        continue;
-
-                    var queued = new BlockToConstruct(block, ConstructType.Build, new MultigridProjector.Api.BlockLocation(subgridIndex, state.Key));
-                    queued.myTouchesBuilt = state.Value == MultigridProjector.Api.BlockState.Buildable;
-                    someFoundBlocks.Enqueue(queued);
+                    someCells.Add(new ProjectedCell()
+                    {
+                        Preview = previewGrid,
+                        Grid = subgridIndex,
+                        Position = state.Key,
+                        TouchesBuilt = state.Value == MultigridProjector.Api.BlockState.Buildable
+                    });
                 }
 
                 myBlockStatesScratchpad.Clear();
             }
+        }
+
+        public BlockToConstruct CheckCell(IMyProjector aProjector, ProjectedCell aCell)
+        {
+            var block = aCell.Preview.Closed ? null : aCell.Preview.GetCubeBlock(aCell.Position);
+            if (block == null)
+                return null;
+
+            var queued = new BlockToConstruct(block, ConstructType.Build, new MultigridProjector.Api.BlockLocation(aCell.Grid, aCell.Position));
+            queued.myTouchesBuilt = aCell.TouchesBuilt;
+            return queued;
         }
 
         public bool CanBuild(IMyProjector aProjector, BlockToConstruct aBlock)
@@ -188,32 +211,32 @@ namespace AutoRepair
     // welded by hand; those wait in the queue, as before the seam.
     public class VanillaProjectionReader : IProjectionReader
     {
-        // Set only while CollectBlocks runs, for the GetBlocks callback.
-        private IMyProjector myCollectProjector;
-        private Queue<BlockToConstruct> myCollectTarget;
+        private List<IMySlimBlock> myBlocksScratch = new List<IMySlimBlock>();
 
-        private bool AppendProjectedBlock(IMySlimBlock block)
-        {
-            BuildCheckResult canBuildResult = myCollectProjector.CanBuild(block, false);
-            if (canBuildResult == BuildCheckResult.OK || canBuildResult == BuildCheckResult.NotConnected)
-            {
-                var queued = new BlockToConstruct(block, ConstructType.Build, null);
-                queued.myTouchesBuilt = canBuildResult == BuildCheckResult.OK;
-                myCollectTarget.Enqueue(queued);
-            }
-            return false;
-        }
-
-        public void CollectBlocks(IMyProjector aProjector, Queue<BlockToConstruct> someFoundBlocks)
+        public void ListCells(IMyProjector aProjector, List<ProjectedCell> someCells)
         {
             if (!aProjector.IsProjecting || aProjector.ProjectedGrid == null)
                 return;
 
-            myCollectProjector = aProjector;
-            myCollectTarget = someFoundBlocks;
-            aProjector.ProjectedGrid.GetBlocks(null, AppendProjectedBlock);
-            myCollectProjector = null;
-            myCollectTarget = null;
+            myBlocksScratch.Clear();
+            aProjector.ProjectedGrid.GetBlocks(myBlocksScratch);
+            foreach (var block in myBlocksScratch)
+                someCells.Add(new ProjectedCell() { Block = block, Grid = -1 });
+            myBlocksScratch.Clear();
+        }
+
+        public BlockToConstruct CheckCell(IMyProjector aProjector, ProjectedCell aCell)
+        {
+            if (aProjector.ProjectedGrid == null || aCell.Block.CubeGrid != aProjector.ProjectedGrid)
+                return null;
+
+            BuildCheckResult canBuildResult = aProjector.CanBuild(aCell.Block, false);
+            if (canBuildResult != BuildCheckResult.OK && canBuildResult != BuildCheckResult.NotConnected)
+                return null;
+
+            var queued = new BlockToConstruct(aCell.Block, ConstructType.Build, null);
+            queued.myTouchesBuilt = canBuildResult == BuildCheckResult.OK;
+            return queued;
         }
 
         public bool CanBuild(IMyProjector aProjector, BlockToConstruct aBlock)
