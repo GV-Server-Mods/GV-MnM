@@ -72,6 +72,13 @@ namespace AutoRepair
         private int mySettingsRequests;
         public InventoryHelper myInventoryHelper = new InventoryHelper();
 
+        // Ownership is worked out again only after OnBlockOwnershipChanged, a faction change (Session) or Activate.
+        public static int OurFactionChanges;
+        private IMyCubeGrid myOwnershipGrid;
+        private bool myOwnershipDirty = true;
+        private int myFactionChangesSeen;
+        private RepairErrors myOwnershipResult;
+
         // The job (Job.cs); its block list is reached here too (Session's Check Missing Comps).
         private readonly Job myJob;
         public IBlockSource myBlockSource { get { return myJob.myBlockSource; } set { myJob.myBlockSource = value; } }
@@ -108,6 +115,7 @@ namespace AutoRepair
             Projector = Entity as IMyProjector;
             gameThreadId = Environment.CurrentManagedThreadId;
             myInventoryHelper.Owner = Projector;
+            myLastUpdate100Frame = MyAPIGateway.Session.GameplayFrameCounter;
 
             if (Projector.CubeGrid?.Physics == null)
                 return;
@@ -156,11 +164,25 @@ namespace AutoRepair
                     SaveSettingsSafe();
                 }
 
-                if (settings == null || !settings.Enabled || !Projector.IsWorking)
+                if (settings == null || !settings.Enabled)
                     return;
 
+                bool frozen = IsFrozen;
+                if (!Projector.IsWorking || frozen)
+                {
+                    if (settings.Activated)
+                    {
+                        myJob.PausedSecond(!frozen);
+                        SetDetailInfo();
+                    }
+                    return;
+                }
+
                 if (settings.Activated)
+                {
+                    myJob.Resume();
                     myJob.RunJobSecond();
+                }
 
                 SetDetailInfo();
             }
@@ -170,8 +192,16 @@ namespace AutoRepair
             }
         }
 
+        // Torch Concealment marks concealed grids with entity flag 4 (ConcealGroup.Conceal); other freezes stall the 100-tick.
+        private const EntityFlags ConcealedFlag = (EntityFlags)4;
+        private const int FrozenAfterFrames = 300;
+        private int myLastUpdate100Frame;
+        private bool IsFrozen => (Projector.CubeGrid.Flags & ConcealedFlag) != 0 ||
+            MyAPIGateway.Session.GameplayFrameCounter - myLastUpdate100Frame > FrozenAfterFrames;
+
         public override void UpdateBeforeSimulation100()
         {
+            myLastUpdate100Frame = MyAPIGateway.Session.GameplayFrameCounter;
             try
             {
                 if (settings == null && Projector != null)
@@ -197,27 +227,25 @@ namespace AutoRepair
                     return;
                 }
 
-                myCanConstruct = CanConstruct();
-
-                // A start-up check that failed earlier (moving, ownership) clears once it passes, so the panel
-                // shows "Ready To Activate" again. Job results (Completed, Missing_Components) stay on screen.
-                if (myCanConstruct && IsStartCheckError(results))
-                    results = RepairErrors.None;
-
                 if (settings.Activated)
                 {
-                    // QUERY: This seems fragile, like it might overwrite more valuable repair state.
-                    // TODO: On further reflection, GetGridBlocksRatio should return a RepairErrors
-                    if (myCanConstruct)
-                        results = RepairErrors.None;
-                    else
-                        myJob.ConstructionReset();
-
-                    if (myControlPanelOnOpenUpdate && myBlockSource != null)
+                    RepairErrors problem = RunningJobProblem();
+                    if (problem != RepairErrors.None)
+                        myJob.Stop(problem);
+                    else if (myControlPanelOnOpenUpdate && myBlockSource != null)
                     {
                         myConstructionCompleteETC = myBlockSource.GetBlockBuildTimeTotal();
                         myControlPanelOnOpenUpdate = false;
                     }
+                }
+                else
+                {
+                    myCanConstruct = CanConstruct();
+
+                    // A start-up check that failed earlier (moving, ownership) clears once it passes, so the panel
+                    // shows "Ready To Activate" again. Job results (Completed, Missing_Components) stay on screen.
+                    if (myCanConstruct && IsStartCheckError(results))
+                        results = RepairErrors.None;
                 }
 
                 UpdateStartState();
@@ -313,7 +341,7 @@ namespace AutoRepair
                 if (change._activated.Value)
                     RequestActivate(steamId);
                 else
-                    settings.Activated = false;
+                    myJob.ConstructionReset();
             }
 
             UpdateStartState();
@@ -322,7 +350,7 @@ namespace AutoRepair
         // Server: switching the M&M on clears a finished job's Activate and works out at once whether it may start.
         public void OnEnabledByPlayer()
         {
-            settings.Activated = false;
+            myJob.ConstructionReset();
             if (Projector.IsWorking)
                 myCanConstruct = CanConstruct();
             UpdateStartState();
@@ -334,6 +362,7 @@ namespace AutoRepair
             if (settings == null || settings.Activated || !settings.Enabled || !Projector.IsWorking)
                 return;
 
+            myOwnershipDirty = true;
             myCanConstruct = CanConstruct();
             if (!myCanConstruct)
             {
@@ -422,31 +451,14 @@ namespace AutoRepair
 
         public bool CanConstruct()
         {
-            if (!IsStatic()) 
+            if (!IsStatic())
                 return false;
 
-            if (Projector.OwnerId == 0)
+            RepairErrors ownership = CheckOwnership();
+            if (ownership != RepairErrors.None)
             {
-                results = RepairErrors.Projector_Needs_Owner;
+                results = ownership;
                 return false;
-            }
-
-            IMyFaction gridFaction = MyAPIGateway.Session.Factions.TryGetPlayerFaction(Projector.CubeGrid.BigOwners[0]);
-            IMyFaction projectorFaction = MyAPIGateway.Session.Factions.TryGetPlayerFaction(Projector.OwnerId);
-
-            if (gridFaction != null && projectorFaction != null && gridFaction != projectorFaction)
-            {
-                results = RepairErrors.Not_Majority_Owner_Of_Grid;
-                return false;
-            }
-
-            if (gridFaction == null || projectorFaction == null)
-            {
-                if (Projector.CubeGrid.BigOwners[0] != Projector.OwnerId)
-                {
-                    results = RepairErrors.Not_Majority_Owner_Of_Grid;
-                    return false;
-                }
             }
 
             if (settings.AllowBuild && !settings.AllowRepairs && !BuildEnabled)
@@ -503,6 +515,63 @@ namespace AutoRepair
             }
         }
 
+        // Speed has no change event, so the 100-tick check looks.
+        private RepairErrors RunningJobProblem()
+        {
+            MyPhysicsComponentBase physics = Projector.CubeGrid?.Physics;
+            if (physics != null && physics.LinearVelocity.LengthSquared() > 4f)
+                return RepairErrors.Speed_Must_Be_Under_2_m_s;
+            return CheckOwnership();
+        }
+
+        private RepairErrors CheckOwnership()
+        {
+            IMyCubeGrid grid = Projector.CubeGrid;
+            if (grid != myOwnershipGrid)
+            {
+                // A split can move the projector to another grid.
+                if (myOwnershipGrid != null)
+                    myOwnershipGrid.OnBlockOwnershipChanged -= OnOwnershipChanged;
+                myOwnershipGrid = grid;
+                if (grid != null)
+                    grid.OnBlockOwnershipChanged += OnOwnershipChanged;
+                myOwnershipDirty = true;
+            }
+
+            if (myOwnershipDirty || myFactionChangesSeen != OurFactionChanges)
+            {
+                myOwnershipDirty = false;
+                myFactionChangesSeen = OurFactionChanges;
+                myOwnershipResult = WorkOutOwnership(grid);
+            }
+            return myOwnershipResult;
+        }
+
+        // May be raised off the game thread: only mark it.
+        private void OnOwnershipChanged(IMyCubeGrid grid)
+        {
+            myOwnershipDirty = true;
+        }
+
+        private RepairErrors WorkOutOwnership(IMyCubeGrid grid)
+        {
+            long projectorOwner = Projector.OwnerId;
+            List<long> owners = grid?.BigOwners;
+            long gridOwner = owners != null && owners.Count > 0 ? owners[0] : 0;
+            if (projectorOwner == 0 || gridOwner == 0)
+                return RepairErrors.Projector_Needs_Owner;
+
+            if (gridOwner == projectorOwner)
+                return RepairErrors.None;
+
+            IMyFaction gridFaction = MyAPIGateway.Session.Factions.TryGetPlayerFaction(gridOwner);
+            IMyFaction projectorFaction = MyAPIGateway.Session.Factions.TryGetPlayerFaction(projectorOwner);
+            if (gridFaction != null && gridFaction == projectorFaction)
+                return RepairErrors.None;
+
+            return RepairErrors.Not_Majority_Owner_Of_Grid;
+        }
+
         // Parked: under 2 m/s. A station is not required.
         private bool IsStatic()
         {
@@ -523,14 +592,12 @@ namespace AutoRepair
             if (settings == null)
                 return;
 
-            if (!Projector.IsWorking)
-            {
-                myJob.ConstructionReset();
-                settings.Enabled = false;
-                results = RepairErrors.None;
-                SetDetailInfo();
-                UpdateStartState();
-            }
+            // Shows Paused at once; RunSecond counts the pause.
+            if (!Projector.IsWorking && settings.Enabled && settings.Activated)
+                myJob.PausedSecond(false);
+
+            SetDetailInfo();
+            UpdateStartState();
         }
 
         private Settings LoadSettings()
@@ -627,6 +694,12 @@ namespace AutoRepair
             if (isServer)
             {
                 Projector.IsWorkingChanged -= CheckIsWorking;
+                if (myOwnershipGrid != null)
+                {
+                    myOwnershipGrid.OnBlockOwnershipChanged -= OnOwnershipChanged;
+                    myOwnershipGrid = null;
+                    myOwnershipDirty = true;
+                }
             }
             else if (StartStateSync != null)
             {

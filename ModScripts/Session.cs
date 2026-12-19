@@ -82,9 +82,18 @@ namespace AutoRepair
             MyAPIGateway.Multiplayer.RegisterSecureMessageHandler(6200, Comms.MessageHandler);
 
             if (MyAPIGateway.Session.IsServer)
+            {
                 config = Config.LoadConfig();
+                MyAPIGateway.Session.Factions.FactionStateChanged += OnFactionStateChanged;
+            }
             else
                 Comms.RequestConfig();
+        }
+
+        // Joining or leaving a faction can change who leads a grid.
+        private void OnFactionStateChanged(MyFactionStateChange change, long fromFactionId, long toFactionId, long playerId, long senderId)
+        {
+            Logic.OurFactionChanges++;
         }
 
         public override void UpdateBeforeSimulation()
@@ -230,6 +239,8 @@ namespace AutoRepair
         {
             Instance = null;
             MyAPIGateway.Multiplayer.UnregisterSecureMessageHandler(6200, Comms.MessageHandler);
+            if (MyAPIGateway.Session?.Factions != null)
+                MyAPIGateway.Session.Factions.FactionStateChanged -= OnFactionStateChanged;
             if (controlsInit)
                 MyAPIGateway.TerminalControls.CustomControlGetter -= CreateControls;
         }

@@ -80,6 +80,7 @@ namespace AutoRepair
         private int myRepairedCount;
         private FailReasonType myLastProblem;
         private const int DentSweepBlocksPerPass = 500;
+        public RepairErrors myStoppedBy;
 
         // One second of a running job. Server only.
         public void RunJobSecond()
@@ -109,7 +110,10 @@ namespace AutoRepair
                 return;
 
             if (myGridChanged)
-                RebuildQueue();
+                RebuildQueue(false);
+
+            if (myBlockSource.IsBuilding)
+                WatchProjection();
 
             // A repair block ground away or destroyed during its timer is dropped at once.
             if (myActiveBlock != null && myActiveBlock.IsValid() &&
@@ -153,12 +157,21 @@ namespace AutoRepair
                     {
                         myActiveBlock = myActiveBlockSlot;
                         myWaitSeconds = -1;
+                        myCollectedAgainAtEnd = false;
                         myTimeLeft += myActiveBlock.myBuildTime;
                     }
                     else
                     {
                         // Nothing to work on: no time is banked while waiting.
                         myTimeLeft = 0;
+
+                        // MGP may still have been scanning when the job collected (restart, pause): look once more.
+                        if (found == RepairErrors.Completed && myBlockSource.IsBuilding && !myCollectedAgainAtEnd)
+                        {
+                            myCollectedAgainAtEnd = true;
+                            RebuildQueue(false);
+                            return;
+                        }
 
                         if (found == RepairErrors.Completed)
                         {
@@ -248,8 +261,15 @@ namespace AutoRepair
             }
         }
 
+        public void Stop(RepairErrors reason)
+        {
+            EndJob(reason);
+            myStoppedBy = reason;
+        }
+
         private void EndJob(RepairErrors result)
         {
+            myStoppedBy = RepairErrors.None;
             results = result;
             LogJobEnd();
             ConstructionReset();
@@ -260,15 +280,87 @@ namespace AutoRepair
         }
 
         // A split or merge (a damaged piece breaking off, a ship docking) changes what the job covers: collect again.
-        private void RebuildQueue()
+        private void RebuildQueue(bool newBlueprint)
         {
             myGridChanged = false;
             ConstructionCallbackRegistration(true);
+
+            // Time already spent on the dropped block counts toward the next one.
+            if (myActiveBlock != null)
+                myTimeLeft = Math.Min(0f, myTimeLeft - myActiveBlock.myBuildTime);
             myActiveBlock = null;
-            myTimeLeft = 0;
-            myWaitSeconds = -1;
+
+            if (newBlueprint)
+            {
+                MyLog.Default.WriteLineAndConsole($"M&M job on '{Projector.CubeGrid.CustomName}' has a new blueprint, collecting again: built {myBuiltCount}, repaired {myRepairedCount}, dropped {myFailedBuilds + myFailedRepairs} so far");
+                myFailedBuilds = 0;
+                myFailedRepairs = 0;
+                myBuiltCount = 0;
+                myRepairedCount = 0;
+                myLastProblem = FailReasonType.None;
+                myWaitSeconds = -1;
+                myWaitSummary = null;
+            }
+
             myBlockSource.CollectBlocks();
             mySkippedDlcText = myBlockSource.SkippedDlcText;
+            NoteProjection();
+            SyncBuildTimer();
+        }
+
+        // The game makes a new projected grid for a new blueprint and each time the projector works again.
+        private IMyCubeGrid myCollectedProjection;
+        private bool myProjectionKnown;
+        private bool myCollectedAgainAtEnd;
+
+        private void NoteProjection()
+        {
+            myCollectedProjection = Projector.ProjectedGrid;
+            if (myCollectedProjection != null)
+                myProjectionKnown = true;
+        }
+
+        private void WatchProjection()
+        {
+            IMyCubeGrid projection = Projector.ProjectedGrid;
+            if (projection == myCollectedProjection)
+                return;
+
+            RebuildQueue(projection != null && myProjectionKnown);
+        }
+
+        public bool IsPaused { get; private set; }
+        public int myPauseSeconds;
+
+        // Frozen (concealed) seconds don't count, so a concealed station keeps its job.
+        public void PausedSecond(bool counts)
+        {
+            if (!IsPaused)
+            {
+                IsPaused = true;
+                myPauseSeconds = 0;
+            }
+
+            if (!counts)
+                return;
+
+            myPauseSeconds++;
+            if (myPauseSeconds >= Session.Instance.config.waitForComponents)
+                Stop(RepairErrors.Projector_Not_Working);
+        }
+
+        // No new start delay; the projector made a new projected grid while it was off, so collect again.
+        public void Resume()
+        {
+            if (!IsPaused)
+                return;
+
+            IsPaused = false;
+            if (myHasRunConstructionInit)
+            {
+                myGridChanged = true;
+                myProjectionKnown = false;
+            }
         }
 
         // What the job waits for, shown on the panel: each component cargo is short of, up to three. The log line also gives
@@ -505,7 +597,8 @@ namespace AutoRepair
                 // Repair keeps a block's owner and share mode, as hand welding does. Only blocks with no owner get one.
                 if (cubeBlock != null && cubeBlock.OwnerId == 0)
                 {
-                    var owner = Projector.CubeGrid.BigOwners[0] != 0 ? Projector.CubeGrid.BigOwners[0] : Projector.OwnerId;
+                    List<long> owners = Projector.CubeGrid.BigOwners;
+                    long owner = owners != null && owners.Count > 0 && owners[0] != 0 ? owners[0] : Projector.OwnerId;
                     cubeBlock.ChangeBlockOwnerRequest(owner, MyOwnershipShareModeEnum.Faction);
                 }
 
@@ -536,10 +629,13 @@ namespace AutoRepair
             }
 
             ConstructionReset(false);
+            // RunJobSecond checked the start rules just before this.
+            myCanConstruct = true;
             ConstructionCallbackRegistration(true);
             mySettingsAtConstructionTime = new Settings(settings);
 
             results = RepairErrors.None;
+            myStoppedBy = RepairErrors.None;
             myFailedBuilds = 0;
             myFailedRepairs = 0;
             myBuiltCount = 0;
@@ -554,6 +650,8 @@ namespace AutoRepair
 
             myBlockSource.CollectBlocks();
             mySkippedDlcText = myBlockSource.SkippedDlcText;
+            myProjectionKnown = false;
+            NoteProjection();
 
             myHasRunConstructionInit = true;
 
@@ -577,6 +675,10 @@ namespace AutoRepair
 
             myWaitSeconds = -1;
             myGridChanged = false;
+            myCollectedProjection = null;
+            myProjectionKnown = false;
+            myCollectedAgainAtEnd = false;
+            IsPaused = false;
 
             if (doResetActivated)
             {
