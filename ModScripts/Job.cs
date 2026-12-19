@@ -501,7 +501,7 @@ namespace AutoRepair
                 Stop(RepairErrors.Projector_Not_Working);
         }
 
-        // Paused by the combat lockout: timers and work stand still, and nothing is collected again afterwards.
+        // Unlike a pause, the lockout does not collect again afterwards: damage taken after Activate needs a new Activate.
         public bool IsLockedOut { get; private set; }
         public int LockoutSeconds { get; private set; }
 

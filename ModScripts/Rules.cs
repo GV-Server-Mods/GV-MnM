@@ -5,14 +5,11 @@ using VRage.ModAPI;
 
 namespace AutoRepair
 {
-    // The server's rules for when an M&M may work (Config.xml): one active M&M per construct, a lockout after combat damage
-    // and a cooldown after a job. The M&M asks Session.RuleFor; nothing here runs on a timer.
+    // The rules for when an M&M may work (Config.xml); they are checked only when someone asks, never on a timer.
     public partial class Logic
     {
-        // Server: the rule that keeps this idle M&M from starting (Ready when none) and the seconds it has left.
         private StartState myRule = StartState.Ready;
         private int myRuleSeconds;
-        // Server: the frame this M&M's last job ended plus Job_Cooldown_Seconds (Session.StartCooldown).
         internal int CooldownUntil;
 
         private void RefreshRule()
@@ -41,7 +38,6 @@ namespace AutoRepair
 
     public partial class Session
     {
-        // The mechanically connected grids of the one being checked.
         private List<IMyCubeGrid> constructScratch = new List<IMyCubeGrid>();
 
         private void FillConstruct(IMyCubeGrid grid)
@@ -52,7 +48,7 @@ namespace AutoRepair
                 constructScratch.Add(grid);
         }
 
-        // Server: why this idle M&M may not start, or Ready. The rules look only when someone asks (Activate, or a player has the terminal open).
+        // Asked at Activate and while a player has the terminal open; a held-back M&M's panel does not update on its own.
         internal StartState RuleFor(Logic logic, out int seconds)
         {
             seconds = 0;
@@ -84,10 +80,8 @@ namespace AutoRepair
             return seconds > 0 ? StartState.Cooldown : StartState.Ready;
         }
 
-        // The M&Ms whose construct is cooling down after a job, with the frame it ends (Logic.CooldownUntil).
         private List<Logic> cooling = new List<Logic>();
 
-        // Server: a job ended. Its whole construct waits Job_Cooldown_Seconds before another Activate.
         internal void StartCooldown(Logic logic)
         {
             if (config.jobCooldownSeconds <= 0f)
@@ -98,7 +92,6 @@ namespace AutoRepair
                 cooling.Add(logic);
         }
 
-        // Whole seconds of cooldown left on the construct in constructScratch, 0 when none. Drops the ones that have run out.
         private int CooldownLeft(int frame)
         {
             int left = 0;
@@ -124,7 +117,6 @@ namespace AutoRepair
         private int nextPruneFrame;
         private const int PruneEveryFrames = 3600;
 
-        // Server, at start: the one damage handler, and only when the lockout is on.
         private void StartCombatWatch()
         {
             lockoutFrames = config.combatLockoutSeconds * 60;
@@ -175,7 +167,6 @@ namespace AutoRepair
             return owner != 0 && MyAPIGateway.Players.TryGetSteamId(owner) != 0;
         }
 
-        // Server: whole seconds of lockout left on the grid's construct, 0 when none.
         internal int LockoutSecondsLeft(IMyCubeGrid grid)
         {
             int frame = MyAPIGateway.Session.GameplayFrameCounter;
@@ -186,7 +177,6 @@ namespace AutoRepair
             return LockoutLeft(frame);
         }
 
-        // Damage anywhere on the construct in constructScratch counts.
         private int LockoutLeft(int frame)
         {
             int left = 0;
@@ -202,7 +192,6 @@ namespace AutoRepair
             return left <= 0 ? 0 : (left + 59) / 60;
         }
 
-        // Server, each tick: now and then drops the grids whose lockout has run out.
         private void PruneDamaged()
         {
             int frame = MyAPIGateway.Session.GameplayFrameCounter;
