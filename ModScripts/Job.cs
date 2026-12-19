@@ -340,6 +340,7 @@ namespace AutoRepair
             {
                 myOverLimitBuilds++;
                 myBlockSource.SetAsideOverLimit(target);
+                NoteRefusedBuild();
                 return;
             }
 
@@ -358,6 +359,24 @@ namespace AutoRepair
                 else
                     myFailedRepairs++;
             }
+        }
+
+        private const int UpdateWarningRefusals = 2;
+        // Refusals with no limit to explain them, while nothing has built in this job.
+        private int myUnexplainedRefusals;
+
+        // The cell was free and the part in cargo, so with the world's block limits off only the game itself can refuse.
+        private void NoteRefusedBuild()
+        {
+            if (myBuiltCount > 0 || MyAPIGateway.Session.SessionSettings.BlockLimitsEnabled != MyBlockLimitsEnabledEnum.NONE)
+                return;
+
+            if (++myUnexplainedRefusals < UpdateWarningRefusals || Session.Instance.UpdateWarningLogged)
+                return;
+
+            Session.Instance.UpdateWarningLogged = true;
+            string mgp = Logic.MGPAdapter.Available ? Logic.MGPAdapter.MgpAgent.Version : "none";
+            MyLog.Default.WriteLineAndConsole($"M&M WARNING: {myUnexplainedRefusals} builds refused in a row (game {MyAPIGateway.Session.Version}, Build_Mode {Session.Instance.config.buildMode}, MGP {mgp}). A game update may have changed building.");
         }
 
         public void Stop(RepairErrors reason)
@@ -459,6 +478,7 @@ namespace AutoRepair
                 myFailedBuilds = 0;
                 myFailedRepairs = 0;
                 myOverLimitBuilds = 0;
+                myUnexplainedRefusals = 0;
                 myBlockSource.ForgetOverLimit();
                 myBuiltCount = 0;
                 myRepairedCount = 0;
@@ -817,6 +837,7 @@ namespace AutoRepair
             myFailedBuilds = 0;
             myFailedRepairs = 0;
             myOverLimitBuilds = 0;
+            myUnexplainedRefusals = 0;
             myBuiltCount = 0;
             myRepairedCount = 0;
             myDoneBeforeCollect = 0;

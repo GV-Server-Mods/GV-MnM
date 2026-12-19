@@ -39,6 +39,8 @@ namespace AutoRepair
         private int nextWorker;
         // The work spent in the last tick.
         public int TickWork;
+        // Game-update warning: written once per server session (Job.NoteRefusedBuild).
+        public bool UpdateWarningLogged;
 
         // Idle M&Ms whose start state is worked out on the next tick. Ownership events may come off the game thread.
         private List<Logic> pendingChecks = new List<Logic>();
