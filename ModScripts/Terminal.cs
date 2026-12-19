@@ -141,7 +141,7 @@ namespace AutoRepair
             activate.SupportsMultipleBlocks = false;
             activate.Visible = Block => IsProjector(Block);
             activate.Title = MyStringId.GetOrCompute("Activate");
-            activate.Action = Block => ActivateAutoRepair(Block);
+            activate.Action = Block => ActivateAutoRepair(Block, MyAPIGateway.Multiplayer.MyId);
             AddControl(activate, controls);
 
             // Token Info Label
@@ -455,14 +455,15 @@ namespace AutoRepair
             return logic.CanActivateHere();
         }
 
-        private void ActivateAutoRepair(IMyTerminalBlock block)
+        // steamId 0: no player pressed it (a timer, a sensor or a programmable block on the server).
+        private void ActivateAutoRepair(IMyTerminalBlock block, ulong steamId)
         {
             var logic = GetLogic(block);
             if (logic == null || logic.settings == null)
                 return;
 
             if (MyAPIGateway.Session.IsServer)
-                logic.RequestActivate(MyAPIGateway.Multiplayer.MyId);
+                logic.RequestActivate(steamId);
             else
                 Comms.SyncSettings(new Settings(block.EntityId) { _activated = true });
         }

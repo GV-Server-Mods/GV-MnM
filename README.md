@@ -11,6 +11,16 @@ MnM Projector (Manufacturing and Maintenance) for the GV servers: an advanced pr
 ## Requirements
 Loaded with the rest of the server mods ([Steam collection](https://steamcommunity.com/sharedfiles/filedetails/?id=2650582206)). Where it may be used is set by the GVK zone rules, not here.
 
+## Toolbar actions
+Every MnM projector (`MnMLarge`, `MnMSmall`; vanilla projectors get none) has toolbar actions for cockpit hotbars, button panels, timer blocks, sensors, event controllers and programmable blocks (`ApplyAction`). Each does what its terminal control does, with the same checks; see [Toolbar actions](Docs/design/mnm-projector.md#toolbar-actions).
+
+| Action id | Name | Does |
+| --- | --- | --- |
+| `MnM_Activate` | MnM Activate | Starts a job, if the start rules allow it |
+| `MnM_Enable`, `MnM_Enable_On`, `MnM_Enable_Off` | MnM On/Off, On, Off | Enable M&M |
+| `MnM_AllowRepairs`, `MnM_AllowRepairs_On`, `MnM_AllowRepairs_Off` | MnM Allow Repairs On/Off, On, Off | Allow Repairs |
+| `MnM_AllowBuilding`, `MnM_AllowBuilding_On`, `MnM_AllowBuilding_Off` | MnM Allow Building On/Off, On, Off | Allow Building |
+
 ## Config
 Per-world settings live in `Config.xml` inside the world's mod storage folder and are sent to clients by the server. Keys: `Boost_Consumption_Item`, `Boost_Time_Increase_Amount_Seconds`, `Boost_Multiplier`, `Base_Time_Multiplier`, `Built_Percentage`, `ContainerTag`, `Zero_Construction_Time_Blocks_Per_Pass`, `Wait_For_Components_Seconds`, `Work_Per_Tick` (default `100`: the server's work budget per tick for all M&Ms together; see [Server load](Docs/design/mnm-projector.md#server-load)), `Build_Mode` (`Auto`, `MGP` or `Vanilla`: which builder places projected blocks; see [Building](Docs/design/mnm-projector.md#building-the-projection-reader-and-the-builder)), `Notify_Owner` (`true` or `false`, default `true`: whether the server chats the projector's owner when a job waits, finishes or stops; see [What the panel and the owner are told](Docs/design/mnm-projector.md#what-the-panel-and-the-owner-are-told)), `One_Active_Mnm_Per_Construct` (`true` or `false`, default `true`: a second M&M on a construct can't Activate while another has a job running), `Combat_Lockout_Seconds` (default `0` = off: no M&M work for that long after a player damages the construct) and `Job_Cooldown_Seconds` (default `0` = none, decimals allowed: how long after a job ends before its construct may Activate again); see [Rules](Docs/design/mnm-projector.md#rules). Missing options are added at their defaults and bad values are clamped with one server log line per fix; see [MnM Projector](Docs/design/mnm-projector.md#config) and `ModScripts/Config.cs` for ranges and defaults.
 

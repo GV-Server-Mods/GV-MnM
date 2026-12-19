@@ -88,6 +88,7 @@ namespace AutoRepair
         {
             Instance = this;
             MyAPIGateway.Multiplayer.RegisterSecureMessageHandler(6200, Comms.MessageHandler);
+            CreateActions();
 
             if (MyAPIGateway.Session.IsServer)
             {
@@ -301,6 +302,7 @@ namespace AutoRepair
         protected override void UnloadData()
         {
             Instance = null;
+            RemoveActions();
             MyAPIGateway.Multiplayer.UnregisterSecureMessageHandler(6200, Comms.MessageHandler);
             if (MyAPIGateway.Session?.Factions != null)
                 MyAPIGateway.Session.Factions.FactionStateChanged -= OnFactionStateChanged;

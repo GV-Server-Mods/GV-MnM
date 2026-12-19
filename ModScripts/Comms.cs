@@ -175,6 +175,9 @@ namespace AutoRepair
         // A message for one player: green when something worked, red with the unable sound when it was refused.
         public static void NotifyPlayer(ulong steamId, string text, bool good)
         {
+            if (steamId == 0)
+                return;
+
             if (!MyAPIGateway.Utilities.IsDedicated && steamId == MyAPIGateway.Multiplayer.MyId)
             {
                 ShowNotice(text, good);
