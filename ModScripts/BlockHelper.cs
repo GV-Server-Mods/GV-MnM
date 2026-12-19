@@ -78,6 +78,10 @@ namespace AutoRepair
         public FailReasonType myLastFailReason = FailReasonType.None;
         public MultigridProjector.Api.BlockLocation? myMGPBlockLocation;
         public int myRequeueCount;
+        public bool myTouchesBuilt;
+        public int mySortGroup;
+        public float mySortRatio;
+        public int mySortIndex;
 
         public bool IsFatBlock
         {
@@ -206,9 +210,124 @@ namespace AutoRepair
         protected bool AppendDamagedBlock(IMySlimBlock block)
         {
             if (!block.IsFullIntegrity || block.HasDeformation)
-                myFoundBlocks.Enqueue(new BlockToConstruct(block, ConstructType.Repair, null));
+                myRepairList.Add(new BlockToConstruct(block, ConstructType.Repair, null));
 
             return false;
+        }
+
+        private List<BlockToConstruct> myRepairList = new List<BlockToConstruct>();
+        private Queue<BlockToConstruct> myBuildScratch = new Queue<BlockToConstruct>();
+        private List<BlockToConstruct> myBuildList = new List<BlockToConstruct>();
+        private List<int> myWalkOrder = new List<int>();
+        private Dictionary<CellKey, int> myCellOwner = new Dictionary<CellKey, int>();
+        private static readonly Vector3I[] ourNeighbors = { Vector3I.Right, Vector3I.Left, Vector3I.Up, Vector3I.Down, Vector3I.Forward, Vector3I.Backward };
+
+        private struct CellKey : IEquatable<CellKey>
+        {
+            public int Grid;
+            public Vector3I Cell;
+            public CellKey(int aGrid, Vector3I aCell) { Grid = aGrid; Cell = aCell; }
+            public bool Equals(CellKey other) { return Grid == other.Grid && Cell == other.Cell; }
+            public override bool Equals(object other) { return other is CellKey && Equals((CellKey)other); }
+            public override int GetHashCode() { return Cell.GetHashCode() * 31 + Grid; }
+        }
+
+        // Armor ground low gets a plain MyCubeBlock as its FatBlock, so that counts as armor.
+        private static int RepairGroup(IMySlimBlock aBlock)
+        {
+            IMyCubeBlock fat = aBlock.FatBlock;
+            if (fat == null || fat.GetType() == typeof(MyCubeBlock))
+                return 2;
+            if (fat is IMyPowerProducer || fat is IMyThrust || fat is IMyUserControllableGun || fat is IMyShipController)
+                return 0;
+            return 1;
+        }
+
+        private static int CompareRepairOrder(BlockToConstruct a, BlockToConstruct b)
+        {
+            if (a.mySortGroup != b.mySortGroup)
+                return a.mySortGroup.CompareTo(b.mySortGroup);
+            if (a.mySortRatio != b.mySortRatio)
+                return a.mySortRatio.CompareTo(b.mySortRatio);
+            return a.mySortIndex.CompareTo(b.mySortIndex);
+        }
+
+        private void SortRepairs()
+        {
+            for (int i = 0; i < myRepairList.Count; i++)
+            {
+                BlockToConstruct repair = myRepairList[i];
+                IMySlimBlock block = repair.myBlock;
+                repair.mySortGroup = RepairGroup(block);
+                repair.mySortRatio = block.MaxIntegrity > 0 ? block.Integrity / block.MaxIntegrity : 1f;
+                repair.mySortIndex = i;
+            }
+            myRepairList.SortNoAlloc(CompareRepairOrder);
+        }
+
+        // Cells are per grid, so with MGP each subgrid is walked on its own.
+        private void OrderOutward()
+        {
+            int count = myBuildList.Count;
+            myWalkOrder.Clear();
+            if (count < 2)
+            {
+                if (count == 1)
+                    myWalkOrder.Add(0);
+                return;
+            }
+
+            myCellOwner.Clear();
+            for (int i = 0; i < count; i++)
+            {
+                BlockToConstruct build = myBuildList[i];
+                int grid = build.myMGPBlockLocation.HasValue ? build.myMGPBlockLocation.Value.GridIndex : -1;
+                Vector3I min = build.myBlock.Min;
+                Vector3I max = build.myBlock.Max;
+                for (int x = min.X; x <= max.X; x++)
+                    for (int y = min.Y; y <= max.Y; y++)
+                        for (int z = min.Z; z <= max.Z; z++)
+                            myCellOwner[new CellKey(grid, new Vector3I(x, y, z))] = i;
+            }
+
+            bool[] seen = new bool[count];
+            for (int i = 0; i < count; i++)
+            {
+                if (myBuildList[i].myTouchesBuilt)
+                {
+                    seen[i] = true;
+                    myWalkOrder.Add(i);
+                }
+            }
+
+            for (int head = 0; head < myWalkOrder.Count; head++)
+            {
+                BlockToConstruct build = myBuildList[myWalkOrder[head]];
+                int grid = build.myMGPBlockLocation.HasValue ? build.myMGPBlockLocation.Value.GridIndex : -1;
+                Vector3I min = build.myBlock.Min;
+                Vector3I max = build.myBlock.Max;
+                for (int x = min.X; x <= max.X; x++)
+                    for (int y = min.Y; y <= max.Y; y++)
+                        for (int z = min.Z; z <= max.Z; z++)
+                        {
+                            Vector3I cell = new Vector3I(x, y, z);
+                            for (int n = 0; n < ourNeighbors.Length; n++)
+                            {
+                                int other;
+                                if (myCellOwner.TryGetValue(new CellKey(grid, cell + ourNeighbors[n]), out other) && !seen[other])
+                                {
+                                    seen[other] = true;
+                                    myWalkOrder.Add(other);
+                                }
+                            }
+                        }
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                if (!seen[i])
+                    myWalkOrder.Add(i);
+            }
         }
         // Seconds, with fractions: the job carries them from block to block, so short blocks share a second.
         static public float GetBlockBuildTime(MyDefinitionBase aDefinition, float aWelderSpeed, bool isBoosted)
@@ -301,11 +420,28 @@ namespace AutoRepair
             myDentSweep.Clear();
             myDentSweepIndex = -1;
 
-            if (IsBuilding)
-                Reader.CollectBlocks(Projector, myFoundBlocks);
-
+            myRepairList.Clear();
             if (IsRepairing)
+            {
                 CollectBlocksRepair();
+                SortRepairs();
+                for (int i = 0; i < myRepairList.Count; i++)
+                    myFoundBlocks.Enqueue(myRepairList[i]);
+                myRepairList.Clear();
+            }
+
+            myBuildList.Clear();
+            if (IsBuilding)
+            {
+                myBuildScratch.Clear();
+                Reader.CollectBlocks(Projector, myBuildScratch);
+                while (myBuildScratch.Count > 0)
+                    myBuildList.Add(myBuildScratch.Dequeue());
+                OrderOutward();
+                for (int i = 0; i < myWalkOrder.Count; i++)
+                    myFoundBlocks.Enqueue(myBuildList[myWalkOrder[i]]);
+                myBuildList.Clear();
+            }
 
             SetAsideDlcBlocks();
             TotalBlocks = myFoundBlocks.Count;

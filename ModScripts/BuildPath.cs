@@ -124,13 +124,15 @@ namespace AutoRepair
                 if (!Agent.GetBlockStates(myBlockStatesScratchpad, aProjector.EntityId, subgridIndex, UnlimitedBoundingBoxI, CollectBlockStateMask))
                     continue;
 
-                foreach (var location in myBlockStatesScratchpad.Keys)
+                foreach (var state in myBlockStatesScratchpad)
                 {
-                    var block = previewGrid.GetCubeBlock(location);
+                    var block = previewGrid.GetCubeBlock(state.Key);
                     if (block == null)
                         continue;
 
-                    someFoundBlocks.Enqueue(new BlockToConstruct(block, ConstructType.Build, new MultigridProjector.Api.BlockLocation(subgridIndex, location)));
+                    var queued = new BlockToConstruct(block, ConstructType.Build, new MultigridProjector.Api.BlockLocation(subgridIndex, state.Key));
+                    queued.myTouchesBuilt = state.Value == MultigridProjector.Api.BlockState.Buildable;
+                    someFoundBlocks.Enqueue(queued);
                 }
 
                 myBlockStatesScratchpad.Clear();
@@ -194,7 +196,11 @@ namespace AutoRepair
         {
             BuildCheckResult canBuildResult = myCollectProjector.CanBuild(block, false);
             if (canBuildResult == BuildCheckResult.OK || canBuildResult == BuildCheckResult.NotConnected)
-                myCollectTarget.Enqueue(new BlockToConstruct(block, ConstructType.Build, null));
+            {
+                var queued = new BlockToConstruct(block, ConstructType.Build, null);
+                queued.myTouchesBuilt = canBuildResult == BuildCheckResult.OK;
+                myCollectTarget.Enqueue(queued);
+            }
             return false;
         }
 
