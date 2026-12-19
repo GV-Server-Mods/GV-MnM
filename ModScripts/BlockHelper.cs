@@ -83,6 +83,8 @@ namespace AutoRepair
         public int mySortGroup;
         public float mySortRatio;
         public int mySortIndex;
+        // Seconds this block adds to the queue's time left; negative until the queue first counts it.
+        public float myEstimate = -1f;
 
         public bool IsFatBlock
         {
@@ -120,8 +122,10 @@ namespace AutoRepair
         RepairErrors GetActiveBlock(InventoryHelper anInventoryHelper, ActiveBlock anActiveBlock);
         bool SweepDents(int maxBlocks);
 
-        int GetBlockBuildTimeTotal();
+        // Seconds the queued blocks still take; the job adds the block it is on.
+        float QueueSeconds { get; }
         void GetMissingComponentsAll(Dictionary<string, int> someMissingComponents);
+        int CountBlocksNeeding(string aComponent);
         bool Requeue(BlockToConstruct aBlock, bool countsAsTry);
         // A build the game refused for a limit stays out of every later collect of this blueprint.
         void SetAsideOverLimit(BlockToConstruct aBlock);
@@ -153,6 +157,29 @@ namespace AutoRepair
         protected bool IsBoosted { get { return Logic.IsBoosted; } }
 
         protected Queue<BlockToConstruct> myFoundBlocks = new Queue<BlockToConstruct>();
+        private float myQueueSeconds;
+        public float QueueSeconds { get { return myQueueSeconds > 0f ? myQueueSeconds : 0f; } }
+
+        // The queue's time left follows its blocks in and out, so the panel's ETA needs no pass over the queue.
+        private void QueueAdd(BlockToConstruct aBlock)
+        {
+            if (aBlock.myEstimate < 0f)
+            {
+                float time = GetBlockBuildTime(aBlock.myBlock, aBlock.myConstructType);
+                aBlock.myEstimate = time > 0f ? time : 1f / Session.Instance.config.zeroTimeBlocksPerPass;
+            }
+            myFoundBlocks.Enqueue(aBlock);
+            myQueueSeconds += aBlock.myEstimate;
+        }
+
+        private BlockToConstruct QueueTake()
+        {
+            BlockToConstruct block = myFoundBlocks.Dequeue();
+            myQueueSeconds -= block.myEstimate;
+            if (myFoundBlocks.Count == 0)
+                myQueueSeconds = 0f;
+            return block;
+        }
 
         protected List<IMyCubeGrid> myCubeGridsScratchpad = new List<IMyCubeGrid>();
 
@@ -170,7 +197,7 @@ namespace AutoRepair
                 aBlock.myRequeueCount++;
             }
 
-            myFoundBlocks.Enqueue(aBlock);
+            QueueAdd(aBlock);
             return true;
         }
 
@@ -212,7 +239,7 @@ namespace AutoRepair
             int count = myFoundBlocks.Count;
             for (int i = 0; i < count; i++)
             {
-                BlockToConstruct block = myFoundBlocks.Dequeue();
+                BlockToConstruct block = QueueTake();
                 if (block.myConstructType == ConstructType.Build && !MyAPIGateway.DLC.HasDefinitionDLC(block.myBlock.BlockDefinition, ownerSteamId))
                 {
                     skipped++;
@@ -221,11 +248,11 @@ namespace AutoRepair
                         mySkippedDlcNames.Add(name);
                     continue;
                 }
-                myFoundBlocks.Enqueue(block);
+                QueueAdd(block);
             }
 
             if (skipped > 0)
-                SkippedDlcText = $"Skipped {skipped} DLC block{(skipped == 1 ? "" : "s")} the owner lacks: {string.Join(", ", mySkippedDlcNames)}";
+                SkippedDlcText = $"{(skipped == 1 ? "1 block needs" : skipped + " blocks need")} a DLC the owner doesn't have: {string.Join(", ", mySkippedDlcNames)}";
         }
 
         protected bool AppendDamagedBlock(IMySlimBlock block)
@@ -379,20 +406,6 @@ namespace AutoRepair
             return BlockSource.GetBlockBuildTime(block.BlockDefinition, WelderSpeed, IsBoosted);
         }
 
-        public int GetBlockBuildTimeTotal()
-        {
-            float totalTime = 0;
-            int zeroTimeBlocks = 0;
-            foreach (var block in myFoundBlocks)
-            {
-                float time = GetBlockBuildTime(block.myBlock, block.myConstructType);
-                if (time <= 0) zeroTimeBlocks++; else totalTime += time;
-            }
-
-            return (int)Math.Ceiling(totalTime) + Logic.ourConstructionDelaySeconds +
-                (int)Math.Ceiling((float)zeroTimeBlocks / Session.Instance.config.zeroTimeBlocksPerPass);
-        }
-
 
         public static void GetMissingComponents(IMySlimBlock aBlock, ConstructType aConstructType, Dictionary<string, int> someMissingComponents, bool shouldClearComponents = true)
         {
@@ -424,6 +437,20 @@ namespace AutoRepair
             }
         }
 
+        private Dictionary<string, int> myNeedingScratch = new Dictionary<string, int>();
+
+        public int CountBlocksNeeding(string aComponent)
+        {
+            int count = 0;
+            foreach (var block in myFoundBlocks)
+            {
+                GetMissingComponents(block.myBlock, block.myConstructType, myNeedingScratch);
+                if (myNeedingScratch.ContainsKey(aComponent))
+                    count++;
+            }
+            return count;
+        }
+
         protected void CollectBlocksRepair()
         {
             myCubeGridsScratchpad.Clear();
@@ -438,6 +465,7 @@ namespace AutoRepair
         public void CollectBlocks()
         {
             myFoundBlocks.Clear();
+            myQueueSeconds = 0f;
             myDentSweep.Clear();
             myDentSweepIndex = -1;
 
@@ -447,7 +475,7 @@ namespace AutoRepair
                 CollectBlocksRepair();
                 SortRepairs();
                 for (int i = 0; i < myRepairList.Count; i++)
-                    myFoundBlocks.Enqueue(myRepairList[i]);
+                    QueueAdd(myRepairList[i]);
                 myRepairList.Clear();
             }
 
@@ -463,7 +491,7 @@ namespace AutoRepair
                 {
                     BlockToConstruct build = myBuildList[myWalkOrder[i]];
                     if (myOverLimit.Count == 0 || !myOverLimit.Contains(KeyOf(build)))
-                        myFoundBlocks.Enqueue(build);
+                        QueueAdd(build);
                 }
                 myBuildList.Clear();
             }
@@ -522,7 +550,7 @@ namespace AutoRepair
             while (myFoundBlocks.Count > 0 && maxIterations > 0)
             {
                 maxIterations--;
-                BlockToConstruct block = myFoundBlocks.Dequeue();
+                BlockToConstruct block = QueueTake();
 
                 switch (block.myConstructType)
                 {
@@ -554,7 +582,7 @@ namespace AutoRepair
                         if (block.myConstructType == ConstructType.Build && Reader.IsFullyBuilt(Projector, block))
                             break;
 
-                        myFoundBlocks.Enqueue(block);
+                        QueueAdd(block);
                         break;
                     case ConstructType.Repair:
                         if (Reader.ShouldChangeRepairToBuild(Projector, block))
@@ -567,7 +595,7 @@ namespace AutoRepair
                             return RepairErrors.None;
                         }
 
-                        myFoundBlocks.Enqueue(block);
+                        QueueAdd(block);
                         break;
                 }
             }
@@ -599,12 +627,6 @@ namespace AutoRepair
         {
             var mgpVersion = Available ? MgpAgent.Version : "Not available";
             return $"Multigrid Projector= {mgpVersion}";
-        }
-
-        public string LogVersionShort()
-        {
-            var mgpVersion = Available ? MgpAgent.Version : "MGP n/a";
-            return $"MGP {mgpVersion}";
         }
 
         public bool Available { get { return myMGPAgent.Available; } }

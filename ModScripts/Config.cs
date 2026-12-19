@@ -22,6 +22,7 @@ namespace AutoRepair
         [XmlElement("Zero_Construction_Time_Blocks_Per_Pass")] public string ZeroTimeBlocksPerPass;
         [XmlElement("Wait_For_Components_Seconds")] public string WaitForComponents;
         [XmlElement("Build_Mode")] public string BuildMode;
+        [XmlElement("Notify_Owner")] public string NotifyOwner;
     }
 
     [ProtoContract]
@@ -39,6 +40,10 @@ namespace AutoRepair
         [ProtoMember(8)] [XmlElement("Wait_For_Components_Seconds")] public int waitForComponents = 1800;
         // Which builder places projected blocks: Auto, MGP or Vanilla (BuildPath.cs).
         [ProtoMember(9)] [XmlElement("Build_Mode")] public string buildMode = "Auto";
+        // Whether the server chats the projector's owner when a job finishes, waits or stops. Kept as true or false text so the table's choice check covers it.
+        [ProtoMember(10)] [XmlElement("Notify_Owner")] public string notifyOwner = "true";
+
+        [ProtoIgnore] [XmlIgnore] public bool NotifyOwner { get { return notifyOwner != "false"; } }
 
         // Build_Mode as read; Clamp leaves buildMode one of the enum's names.
         [ProtoIgnore] [XmlIgnore] public BuildMode Mode
@@ -138,6 +143,8 @@ namespace AutoRepair
                 r => r.WaitForComponents, c => c.waitForComponents, (c, v) => c.waitForComponents = v),
             ChoiceField("Build_Mode", "Auto", new[] { "Auto", "MGP", "Vanilla" },
                 r => r.BuildMode, c => c.buildMode, (c, v) => c.buildMode = v),
+            ChoiceField("Notify_Owner", "true", new[] { "true", "false" },
+                r => r.NotifyOwner, c => c.notifyOwner, (c, v) => c.notifyOwner = v),
         };
 
         public Config()

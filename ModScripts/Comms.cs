@@ -31,7 +31,8 @@ namespace AutoRepair
         Colorblocks,
         SendToAssembler,
         BuyBoost,
-        Notify
+        Notify,
+        Chat
     }
 
     [ProtoContract]
@@ -183,6 +184,41 @@ namespace AutoRepair
             MyAPIGateway.Multiplayer.SendMessageTo(ChannelId, Pack(DataType.Notify, new ObjectContainer() { text = text, boolean = good }), steamId);
         }
 
+        // A line in one player's chat. The server cannot write to a client's chat itself, so the client's copy of the mod does.
+        public static void ChatToPlayer(ulong steamId, string text)
+        {
+            if (!MyAPIGateway.Utilities.IsDedicated && steamId == MyAPIGateway.Multiplayer.MyId)
+            {
+                MyAPIGateway.Utilities.ShowMessage("Server", text);
+                return;
+            }
+
+            MyAPIGateway.Multiplayer.SendMessageTo(ChannelId, Pack(DataType.Chat, new ObjectContainer() { text = text }), steamId);
+        }
+
+        private static List<IMyPlayer> ourPlayerScratch = new List<IMyPlayer>();
+
+        // The Steam id of this identity's player if they are online, else 0.
+        public static ulong OnlineSteamId(long identityId)
+        {
+            if (identityId == 0)
+                return 0;
+
+            ourPlayerScratch.Clear();
+            MyAPIGateway.Players.GetPlayers(ourPlayerScratch);
+            ulong found = 0;
+            for (int i = 0; i < ourPlayerScratch.Count; i++)
+            {
+                if (ourPlayerScratch[i].IdentityId == identityId)
+                {
+                    found = ourPlayerScratch[i].SteamUserId;
+                    break;
+                }
+            }
+            ourPlayerScratch.Clear();
+            return found;
+        }
+
         private static void ShowNotice(string text, bool good)
         {
             if (good)
@@ -323,6 +359,11 @@ namespace AutoRepair
                 case DataType.Notify:
                     if (!string.IsNullOrEmpty(packet.text))
                         ShowNotice(packet.text, packet.boolean);
+                    return;
+
+                case DataType.Chat:
+                    if (!string.IsNullOrEmpty(packet.text))
+                        MyAPIGateway.Utilities.ShowMessage("Server", packet.text);
                     return;
             }
         }

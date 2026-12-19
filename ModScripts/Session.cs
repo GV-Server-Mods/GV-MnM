@@ -145,7 +145,7 @@ namespace AutoRepair
             }
         }
 
-        // While this player has an M&M's terminal open, the server sends them its info text and keeps the ETC current.
+        // While this player has an M&M's terminal open, the server sends them its info text.
         private void PingViewedBlock()
         {
             if (current == null)
@@ -157,13 +157,7 @@ namespace AutoRepair
                 return;
             }
 
-            if (MyAPIGateway.Session.IsServer)
-            {
-                var logic = GetLogic(current);
-                if (logic != null)
-                    logic.myControlPanelOnOpenUpdate = true;
-            }
-            else
+            if (!MyAPIGateway.Session.IsServer)
                 Comms.SendControlPanelUpdate(current.EntityId);
         }
 
