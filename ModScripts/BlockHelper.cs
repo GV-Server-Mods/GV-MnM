@@ -259,7 +259,22 @@ namespace AutoRepair
         private List<int> myWalkOrder = new List<int>();
         private List<bool> mySeen = new List<bool>();
         private Dictionary<CellKey, int> myCellOwner = new Dictionary<CellKey, int>();
+        private Dictionary<int, OriginSum> myOrigins = new Dictionary<int, OriginSum>();
+        private List<FrontierEntry> myFrontier = new List<FrontierEntry>();
         private static readonly Vector3I[] ourNeighbors = { Vector3I.Right, Vector3I.Left, Vector3I.Up, Vector3I.Down, Vector3I.Forward, Vector3I.Backward };
+
+        // Block centers doubled (Min + Max), so every sum and distance is a whole number and equal distances tie exactly.
+        private struct OriginSum
+        {
+            public long X, Y, Z;
+            public int Count;
+        }
+
+        private struct FrontierEntry
+        {
+            public long Distance;
+            public int Index;
+        }
 
         private struct CellKey : IEquatable<CellKey>
         {
@@ -401,7 +416,7 @@ namespace AutoRepair
 
         // The collect runs in slices (Job.RunCollect), so Activate's scan spreads over the start delay and no tick looks at a
         // whole grid: copying a grid's block list is the only step that touches every block at once.
-        private enum CollectStage { Done, Repairs, Builds, MapCells, Seeds, Walk, Rest, Queue }
+        private enum CollectStage { Done, Repairs, Builds, MapCells, Seeds, Frontier, Walk, Rest, Queue }
         private CollectStage myStage = CollectStage.Done;
         private List<IMySlimBlock> myScanBlocks = new List<IMySlimBlock>();
         private List<ProjectedCell> myCells = new List<ProjectedCell>();
@@ -499,6 +514,8 @@ namespace AutoRepair
                         myWalkOrder.Clear();
                         myCellOwner.Clear();
                         mySeen.Clear();
+                        myOrigins.Clear();
+                        myFrontier.Clear();
                         NextStage(CollectStage.MapCells);
                         break;
 
@@ -527,19 +544,33 @@ namespace AutoRepair
                             {
                                 mySeen[myIndex] = true;
                                 myWalkOrder.Add(myIndex);
+                                AddToOrigin(myBuildList[myIndex]);
                             }
                         }
                         if (myIndex < myBuildList.Count)
                             break;
+                        NextStage(CollectStage.Frontier);
+                        break;
+
+                    case CollectStage.Frontier:
+                        for (; myIndex < myWalkOrder.Count && items > 0; myIndex++, items--)
+                            FrontierAdd(myWalkOrder[myIndex]);
+                        if (myIndex < myWalkOrder.Count)
+                            break;
+                        myWalkOrder.Clear();
                         NextStage(CollectStage.Walk);
                         break;
 
-                    // Build outward: breadth first from the blocks that touch what is built, so each block touches a built
-                    // block or one earlier in the order.
+                    // Build outward: always the block touching the built part or the order so far that lies nearest the
+                    // origin, so the print grows as a dome.
                     case CollectStage.Walk:
-                        for (; myIndex < myWalkOrder.Count && items > 0; myIndex++, items--)
-                            WalkFrom(myBuildList[myWalkOrder[myIndex]]);
-                        if (myIndex < myWalkOrder.Count)
+                        for (; myFrontier.Count > 0 && items > 0; items--)
+                        {
+                            int next = FrontierTake();
+                            myWalkOrder.Add(next);
+                            GrowFrom(myBuildList[next]);
+                        }
+                        if (myFrontier.Count > 0)
                             break;
                         NextStage(CollectStage.Rest);
                         break;
@@ -554,6 +585,7 @@ namespace AutoRepair
                             break;
                         myCellOwner.Clear();
                         mySeen.Clear();
+                        myOrigins.Clear();
                         NextStage(CollectStage.Queue);
                         break;
 
@@ -594,8 +626,75 @@ namespace AutoRepair
             return aBlock.myMGPBlockLocation.HasValue ? aBlock.myMGPBlockLocation.Value.GridIndex : -1;
         }
 
+        private void AddToOrigin(BlockToConstruct aSeed)
+        {
+            int grid = GridOf(aSeed);
+            OriginSum origin;
+            myOrigins.TryGetValue(grid, out origin);
+            origin.X += aSeed.myBlock.Min.X + aSeed.myBlock.Max.X;
+            origin.Y += aSeed.myBlock.Min.Y + aSeed.myBlock.Max.Y;
+            origin.Z += aSeed.myBlock.Min.Z + aSeed.myBlock.Max.Z;
+            origin.Count++;
+            myOrigins[grid] = origin;
+        }
+
+        // The distance is scaled by (2 * Count) squared, the same for every block of a grid, so the order is the true one.
+        private void FrontierAdd(int anIndex)
+        {
+            BlockToConstruct build = myBuildList[anIndex];
+            OriginSum origin = myOrigins[GridOf(build)];
+            long dx = (long)(build.myBlock.Min.X + build.myBlock.Max.X) * origin.Count - origin.X;
+            long dy = (long)(build.myBlock.Min.Y + build.myBlock.Max.Y) * origin.Count - origin.Y;
+            long dz = (long)(build.myBlock.Min.Z + build.myBlock.Max.Z) * origin.Count - origin.Z;
+            FrontierEntry entry;
+            entry.Distance = dx * dx + dy * dy + dz * dz;
+            entry.Index = anIndex;
+
+            myFrontier.Add(entry);
+            int child = myFrontier.Count - 1;
+            while (child > 0)
+            {
+                int parent = (child - 1) / 2;
+                if (!FrontierBefore(entry, myFrontier[parent]))
+                    break;
+                myFrontier[child] = myFrontier[parent];
+                child = parent;
+            }
+            myFrontier[child] = entry;
+        }
+
+        private static bool FrontierBefore(FrontierEntry a, FrontierEntry b)
+        {
+            return a.Distance != b.Distance ? a.Distance < b.Distance : a.Index < b.Index;
+        }
+
+        private int FrontierTake()
+        {
+            int taken = myFrontier[0].Index;
+            FrontierEntry last = myFrontier[myFrontier.Count - 1];
+            myFrontier.RemoveAt(myFrontier.Count - 1);
+            if (myFrontier.Count > 0)
+            {
+                int parent = 0;
+                while (true)
+                {
+                    int child = parent * 2 + 1;
+                    if (child >= myFrontier.Count)
+                        break;
+                    if (child + 1 < myFrontier.Count && FrontierBefore(myFrontier[child + 1], myFrontier[child]))
+                        child++;
+                    if (!FrontierBefore(myFrontier[child], last))
+                        break;
+                    myFrontier[parent] = myFrontier[child];
+                    parent = child;
+                }
+                myFrontier[parent] = last;
+            }
+            return taken;
+        }
+
         // Cells are per grid, so with MGP each subgrid is walked on its own.
-        private void WalkFrom(BlockToConstruct aBuild)
+        private void GrowFrom(BlockToConstruct aBuild)
         {
             int grid = GridOf(aBuild);
             Vector3I min = aBuild.myBlock.Min;
@@ -611,7 +710,7 @@ namespace AutoRepair
                             if (myCellOwner.TryGetValue(new CellKey(grid, cell + ourNeighbors[n]), out other) && !mySeen[other])
                             {
                                 mySeen[other] = true;
-                                myWalkOrder.Add(other);
+                                FrontierAdd(other);
                             }
                         }
                     }
