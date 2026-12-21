@@ -24,6 +24,7 @@ namespace AutoRepair
         private List<IMyAssembler> assemblerBlocks = new List<IMyAssembler>();
         private List<IMyTerminalControl> ownControls = new List<IMyTerminalControl>();
         private IMyTerminalControlLabel tokenLabel;
+        private IMyTerminalControlLabel statusLabel;
 
         public void InitControls()
         {
@@ -73,6 +74,11 @@ namespace AutoRepair
                 tokenLabel.Label = MyStringId.GetOrCompute(TokenLabelText(block));
                 tokenLabel.UpdateVisual();
             }
+            if (statusLabel != null)
+            {
+                statusLabel.Label = MyStringId.GetOrCompute(StatusLabelText(block));
+                statusLabel.UpdateVisual();
+            }
 
             if (controlsCreated) return;
 
@@ -83,29 +89,7 @@ namespace AutoRepair
             sepA.Visible = Block => IsProjector(Block);
             AddControl(sepA, controls);
 
-            // M&M Switch
-            var repairSwitch = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlOnOffSwitch, IMyProjector>("AutoRepairEnable");
-            repairSwitch.Enabled = Block => true;
-            repairSwitch.SupportsMultipleBlocks = false;
-            repairSwitch.Visible = Block => IsProjector(Block);
-            repairSwitch.Title = MyStringId.GetOrCompute("Enable M&M");
-            repairSwitch.OnText = MyStringId.GetOrCompute("On");
-            repairSwitch.OffText = MyStringId.GetOrCompute("Off");
-            repairSwitch.Getter = Block => IsRepairEnabled(Block);
-            repairSwitch.Setter = (Block, Builder) => SetRepairEnabled(Block, Builder);
-            AddControl(repairSwitch, controls);
-
-            // Boost Switch
-            var boostSwitch = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlOnOffSwitch, IMyProjector>("BoostSwitch");
-            boostSwitch.Enabled = Block => true;
-            boostSwitch.SupportsMultipleBlocks = false;
-            boostSwitch.Visible = Block => IsProjector(Block);
-            boostSwitch.Title = MyStringId.GetOrCompute("Enable Boost");
-            boostSwitch.OnText = MyStringId.GetOrCompute("On");
-            boostSwitch.OffText = MyStringId.GetOrCompute("Off");
-            boostSwitch.Getter = Block => GetBoostEnabled(Block);
-            boostSwitch.Setter = (Block, Builder) => SetBoostEnabled(Block, Builder);
-            AddControl(boostSwitch, controls);
+            AddHeading("AllowedWorkLabel", "Allowed Work", controls);
 
             // Allow Repairs
             var repairs = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlCheckbox, IMyProjector>("AllowRepairs");
@@ -113,6 +97,7 @@ namespace AutoRepair
             repairs.SupportsMultipleBlocks = false;
             repairs.Visible = Block => IsProjector(Block);
             repairs.Title = MyStringId.GetOrCompute("Allow Repairs");
+            repairs.Tooltip = MyStringId.GetOrCompute("Weld damaged and part-ground blocks back to full, using parts from your containers.");
             repairs.Getter = Block => GetAllowRepairs(Block);
             repairs.Setter = (Block, Value) => SetAllowRepairs(Block, Value);
             AddControl(repairs, controls);
@@ -123,6 +108,7 @@ namespace AutoRepair
             building.SupportsMultipleBlocks = false;
             building.Visible = Block => IsProjector(Block);
             building.Title = MyStringId.GetOrCompute("Allow Building");
+            building.Tooltip = MyStringId.GetOrCompute("Build the blocks the projector shows that are not on the grid yet, using parts from your containers. On most servers this needs the Multigrid Projector plugin.");
             building.Getter = Block => GetAllowBuilding(Block);
             building.Setter = (Block, Value) => SetAllowBuilding(Block, Value);
             AddControl(building, controls);
@@ -135,14 +121,28 @@ namespace AutoRepair
             tagLabel.Label = MyStringId.GetOrCompute($"***Don't Forget To Add Tags\n    To Containers: {config.containerTag}***");
             AddControl(tagLabel, controls);
 
-            // Activate
-            var activate = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlButton, IMyProjector>("Activate");
-            activate.Enabled = Block => AllowActivation(Block);
-            activate.SupportsMultipleBlocks = false;
-            activate.Visible = Block => IsProjector(Block);
-            activate.Title = MyStringId.GetOrCompute("Activate");
-            activate.Action = Block => ActivateAutoRepair(Block, MyAPIGateway.Multiplayer.MyId);
-            AddControl(activate, controls);
+            AddHeading("JobLabel", "Job", controls);
+
+            // Activate | Stop: one switch, the lit half is the job's state. The game greys out a whole control, not a half.
+            var job = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlOnOffSwitch, IMyProjector>("MnMJob");
+            job.Enabled = Block => AllowJobSwitch(Block);
+            job.SupportsMultipleBlocks = false;
+            job.Visible = Block => IsProjector(Block);
+            job.Title = MyStringId.GetOrCompute("");
+            job.Tooltip = MyStringId.GetOrCompute("Activate starts a job: the M&M works through the blocks, then stops by itself. Stop ends the job now. The projector's own On/Off pauses a job.");
+            job.OnText = MyStringId.GetOrCompute("Activate");
+            job.OffText = MyStringId.GetOrCompute("Stop");
+            job.Getter = Block => IsJobActive(Block);
+            job.Setter = (Block, Value) => SetJobActive(Block, Value);
+            AddControl(job, controls);
+
+            // Live status, under the switch
+            statusLabel = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlLabel, IMyProjector>("MnMStatus");
+            statusLabel.Enabled = Block => true;
+            statusLabel.SupportsMultipleBlocks = false;
+            statusLabel.Visible = Block => IsProjector(Block);
+            statusLabel.Label = MyStringId.GetOrCompute(StatusLabelText(block));
+            AddControl(statusLabel, controls);
 
             // Token Info Label
             tokenLabel = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlLabel, IMyProjector>("TokenLabel");
@@ -158,6 +158,7 @@ namespace AutoRepair
             text.SupportsMultipleBlocks = false;
             text.Visible = Block => IsProjector(Block);
             text.Title = MyStringId.GetOrCompute("Amount To Spend On Boost");
+            text.Tooltip = MyStringId.GetOrCompute("How many boost items to spend. Each one adds boost time, and blocks go faster while boost time lasts.");
             text.Getter = Block => GetText(Block);
             text.Setter = (Block, Builder) => SetText(Block, Builder);
             AddControl(text, controls);
@@ -168,6 +169,7 @@ namespace AutoRepair
             boost.SupportsMultipleBlocks = false;
             boost.Visible = Block => IsProjector(Block);
             boost.Title = MyStringId.GetOrCompute("Add Boost Time");
+            boost.Tooltip = MyStringId.GetOrCompute("Takes that many boost items from your containers and adds the boost time. Boost time runs down only while the M&M is working on a block.");
             boost.Action = Block => AddBoostTime(Block);
             AddControl(boost, controls);
 
@@ -177,8 +179,9 @@ namespace AutoRepair
             assemblerLists.SupportsMultipleBlocks = false;
             assemblerLists.Visible = Block => IsProjector(Block);
             assemblerLists.Title = MyStringId.GetOrCompute("Select Assembler To Queue Components");
+            assemblerLists.Tooltip = MyStringId.GetOrCompute("The assembler that Check Missing Comps sends the missing parts to.");
             assemblerLists.ListContent = GetAssemblerList;
-            assemblerLists.VisibleRowsCount = 10;
+            assemblerLists.VisibleRowsCount = 5;
             assemblerLists.Multiselect = false;
             assemblerLists.ItemSelected = SetAssembler;
             AddControl(assemblerLists, controls);
@@ -189,6 +192,7 @@ namespace AutoRepair
             missingComps.SupportsMultipleBlocks = false;
             missingComps.Visible = Block => IsProjector(Block);
             missingComps.Title = MyStringId.GetOrCompute("Check Missing Comps");
+            missingComps.Tooltip = MyStringId.GetOrCompute("Lists the parts the job still needs and lets you send them to the assembler you picked.");
             missingComps.Action = Block => CheckForMissingComponents(Block);
             AddControl(missingComps, controls);
 
@@ -206,10 +210,21 @@ namespace AutoRepair
             color.SupportsMultipleBlocks = false;
             color.Visible = Block => IsProjector(Block);
             color.Title = MyStringId.GetOrCompute("Color Blocks");
+            color.Tooltip = MyStringId.GetOrCompute("Paints this grid's blocks the colors of the projection.");
             color.Action = Block => ColorBlocks(Block);
             AddControl(color, controls);
 
             controlsCreated = true;
+        }
+
+        private void AddHeading(string id, string title, List<IMyTerminalControl> controls)
+        {
+            var heading = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlLabel, IMyProjector>(id);
+            heading.Enabled = Block => true;
+            heading.SupportsMultipleBlocks = false;
+            heading.Visible = Block => IsProjector(Block);
+            heading.Label = MyStringId.GetOrCompute(title);
+            AddControl(heading, controls);
         }
 
         private void AddControl(IMyTerminalControl control, List<IMyTerminalControl> controls)
@@ -332,8 +347,7 @@ namespace AutoRepair
 
         private bool CanCheckForMissingComponents(IMyTerminalBlock block)
         {
-            var settings = GetSettings(block);
-            return settings != null && settings.Enabled;
+            return GetSettings(block) != null;
         }
 
         private bool IsProjectorAndTaggable(IMyTerminalBlock block)
@@ -442,17 +456,40 @@ namespace AutoRepair
             RefreshControls(block);
         }
 
-        // The server works out whether the job may start (Logic.StartStateSync); the button follows it.
-        private bool AllowActivation(IMyTerminalBlock block)
+        // The server works out whether the job may start (Logic.StartStateSync); the switch follows it. It stays live while
+        // a job runs, so Stop is always there.
+        public bool AllowJobSwitch(IMyTerminalBlock block)
         {
             var logic = GetLogic(block);
             if (logic == null || logic.settings == null)
                 return false;
 
-            if (logic.settings.Activated || !logic.settings.Enabled)
-                return false;
+            return logic.settings.Activated || logic.CanActivateHere();
+        }
 
-            return logic.CanActivateHere();
+        // A job is running, waiting or paused: the Activate half is lit.
+        public bool IsJobActive(IMyTerminalBlock block)
+        {
+            var settings = GetSettings(block);
+            return settings != null && settings.Activated;
+        }
+
+        private void SetJobActive(IMyTerminalBlock block, bool active)
+        {
+            if (active)
+                ActivateAutoRepair(block, MyAPIGateway.Multiplayer.MyId);
+            else
+                StopAutoRepair(block);
+
+            // The server answers with the real state; until then the switch shows the one it still has.
+            RefreshControls(block);
+        }
+
+        // The status label's text for the selected block: the info panel's lines, in fewer words (Panel.cs).
+        private string StatusLabelText(IMyTerminalBlock block)
+        {
+            var logic = GetLogic(block);
+            return logic == null || string.IsNullOrEmpty(logic.myStatusLine) ? " " : logic.myStatusLine;
         }
 
         // steamId 0: no player pressed it (a timer, a sensor or a programmable block on the server).
@@ -468,37 +505,17 @@ namespace AutoRepair
                 Comms.SyncSettings(new Settings(block.EntityId) { _activated = true });
         }
 
-        private bool GetBoostEnabled(IMyTerminalBlock block)
-        {
-            var settings = GetSettings(block);
-            return settings != null && settings.BoostEnabled;
-        }
-
-        private void SetBoostEnabled(IMyTerminalBlock block, bool value)
-        {
-            var settings = GetSettings(block);
-            if (settings == null) return;
-
-            settings.BoostEnabled = value;
-        }
-
-        private bool IsRepairEnabled(IMyTerminalBlock block)
-        {
-            var settings = GetSettings(block);
-            return settings != null && settings.Enabled;
-        }
-
-        private void SetRepairEnabled(IMyTerminalBlock block, bool value)
+        // A client asks the server (Logic.ApplyClientChange checks access); on the server it stops the job at once.
+        private void StopAutoRepair(IMyTerminalBlock block)
         {
             var logic = GetLogic(block);
-            if (logic == null || logic.settings == null) return;
+            if (logic == null || logic.settings == null)
+                return;
 
-            // Switching on clears a finished job's Activate. On a client the server does that when the change arrives.
-            logic.settings.Enabled = value;
-            if (value && MyAPIGateway.Session.IsServer)
-                logic.OnEnabledByPlayer();
-
-            RefreshControls(block);
+            if (MyAPIGateway.Session.IsServer)
+                logic.RequestStop();
+            else
+                Comms.SyncSettings(new Settings(block.EntityId) { _activated = false });
         }
 
         // Redraws the terminal when it shows this block; nothing else changes.
@@ -515,6 +532,8 @@ namespace AutoRepair
 
             if (session.tokenLabel != null)
                 session.tokenLabel.Label = MyStringId.GetOrCompute(session.TokenLabelText(b));
+            if (session.statusLabel != null)
+                session.statusLabel.Label = MyStringId.GetOrCompute(session.StatusLabelText(b));
             foreach (var control in session.ownControls)
                 control.UpdateVisual();
         }

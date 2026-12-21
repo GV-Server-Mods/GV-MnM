@@ -18,7 +18,7 @@ namespace AutoRepair
         {
             myRule = StartState.Ready;
             myRuleSeconds = 0;
-            if (settings.Enabled && !settings.Activated && Projector.IsWorking)
+            if (!settings.Activated && Projector.IsWorking)
                 myRule = Session.Instance.RuleFor(this, out myRuleSeconds);
         }
 

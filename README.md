@@ -11,15 +11,20 @@ MnM Projector (Manufacturing and Maintenance) for the GV servers: an advanced pr
 ## Requirements
 Loaded with the rest of the server mods ([Steam collection](https://steamcommunity.com/sharedfiles/filedetails/?id=2650582206)). Where it may be used is set by the GVK zone rules, not here.
 
+## Terminal
+Under the projector's own controls the MnM adds, top to bottom: **Allowed Work** (Allow Repairs, on for a new block, and Allow Building), **Job** (one Activate | Stop switch, the lit half is the job's state, with a status line under it), then boost (the label, Amount To Spend On Boost, Add Boost Time), the assembler list, Check Missing Comps, ReColor and Color Blocks, and the M&M Info panel. There is no Enable M&M or Enable Boost switch: nothing starts until someone presses Activate, and boost time runs while a job works on a block. Every control has a tooltip. See [Terminal](Docs/design/mnm-projector.md#terminal).
+
 ## Toolbar actions
 Every MnM projector (`MnMLarge`, `MnMSmall`; vanilla projectors get none) has toolbar actions for cockpit hotbars, button panels, timer blocks, sensors, event controllers and programmable blocks (`ApplyAction`). Each does what its terminal control does, with the same checks; see [Toolbar actions](Docs/design/mnm-projector.md#toolbar-actions).
 
 | Action id | Name | Does |
 | --- | --- | --- |
 | `MnM_Activate` | MnM Activate | Starts a job, if the start rules allow it |
-| `MnM_Enable`, `MnM_Enable_On`, `MnM_Enable_Off` | MnM On/Off, On, Off | Enable M&M |
+| `MnM_Stop` | MnM Stop | Ends the running job and leaves the MnM ready |
 | `MnM_AllowRepairs`, `MnM_AllowRepairs_On`, `MnM_AllowRepairs_Off` | MnM Allow Repairs On/Off, On, Off | Allow Repairs |
 | `MnM_AllowBuilding`, `MnM_AllowBuilding_On`, `MnM_AllowBuilding_Off` | MnM Allow Building On/Off, On, Off | Allow Building |
+
+The old Enable M&M actions (`MnM_Enable`, `MnM_Enable_On`, `MnM_Enable_Off`) are no longer offered in a ship, cockpit or character toolbar; a button panel's picker still lists them as "MnM (old)" so that a programmable block's `ApplyAction` can find them. A saved toolbar slot or a programmable block that still uses one keeps working: `MnM_Enable_On` is Activate, `MnM_Enable_Off` is Stop and `MnM_Enable` toggles between them.
 
 ## Admin command
 Admins type `/mnm list` (every running job: owner, grid, state, blocks left, work a tick), `/mnm pause` (holds every job; panels say `Paused by an admin`) or `/mnm resume` in chat. The server checks the sender's promote level (admin or higher) and answers only them; a restart ends a pause. See [Admin command](Docs/design/mnm-projector.md#admin-command).
