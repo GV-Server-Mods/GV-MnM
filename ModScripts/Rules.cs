@@ -1,4 +1,6 @@
-﻿using Sandbox.ModAPI;
+﻿using Sandbox.Game.Entities;
+using Sandbox.Game.Weapons;
+using Sandbox.ModAPI;
 using System.Collections.Generic;
 using VRage.Game.ModAPI;
 using VRage.ModAPI;
@@ -145,6 +147,11 @@ namespace AutoRepair
         {
             IMyEntity entity;
             if (!MyAPIGateway.Entities.TryGetEntityById(attackerId, out entity))
+                return false;
+
+            // Rifle projectiles name the gun, not the holder; welders and grinders use another gun type and stay out.
+            IMyHandheldGunObject<MyGunBase> gun =entity as IMyHandheldGunObject<MyGunBase>;
+            if (gun != null && (gun.OwnerId == 0 || !MyAPIGateway.Entities.TryGetEntityById(gun.OwnerId, out entity)))
                 return false;
 
             IMyCharacter character = entity as IMyCharacter;
