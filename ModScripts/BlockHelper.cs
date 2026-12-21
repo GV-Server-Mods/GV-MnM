@@ -91,6 +91,8 @@ namespace AutoRepair
         public int mySortGroup;
         public float mySortRatio;
         public int mySortIndex;
+        // Place in the queue; a block put back after a failure takes a new, last one.
+        public int myRank;
         // Seconds this block adds to the queue's time left; negative until the queue first counts it.
         public float myEstimate = -1f;
 
@@ -135,6 +137,8 @@ namespace AutoRepair
         // goes on at the next call (IsSearching).
         SearchResult GetActiveBlock(InventoryHelper anInventoryHelper, ActiveBlock anActiveBlock, ref int aBudget);
         bool IsSearching { get; }
+        // The next search starts at the front again, so blocks passed over for parts get another look.
+        void RetryPassedOver();
         // What the last pass that found nothing counted: each component the blocks need, and how many blocks need it.
         void GetSearchNeeds(Dictionary<MyDefinitionId, int> someNeeds);
         int SearchBlocksNeeding(MyDefinitionId aComponent);
@@ -173,47 +177,80 @@ namespace AutoRepair
         protected float WelderSpeed { get { return Logic.WelderSpeed; } }
         protected bool IsBoosted { get { return Logic.IsBoosted; } }
 
-        protected Queue<BlockToConstruct> myFoundBlocks = new Queue<BlockToConstruct>();
+        // In rank order. A block the search cannot do stays where it is; entries before myCursor were passed over.
+        protected List<BlockToConstruct> myFoundBlocks = new List<BlockToConstruct>();
+        private int myCursor;
+        private int myRankCounter;
         private float myQueueSeconds;
         public float QueueSeconds { get { return myQueueSeconds > 0f ? myQueueSeconds : 0f; } }
 
         // The queue's time left follows its blocks in and out, so the panel's ETA needs no pass over the queue.
         private void QueueAdd(BlockToConstruct aBlock)
         {
-            if (aBlock.myEstimate < 0f)
-            {
-                float time = GetBlockBuildTime(aBlock.myBlock, aBlock.myConstructType);
-                aBlock.myEstimate = time > 0f ? time : 1f / Session.Instance.config.zeroTimeBlocksPerPass;
-            }
-            myFoundBlocks.Enqueue(aBlock);
+            SetEstimate(aBlock);
+            aBlock.myRank = ++myRankCounter;
+            myFoundBlocks.Add(aBlock);
             myQueueSeconds += aBlock.myEstimate;
         }
 
-        private BlockToConstruct QueueTake()
+        private void SetEstimate(BlockToConstruct aBlock)
         {
-            BlockToConstruct block = myFoundBlocks.Dequeue();
-            myQueueSeconds -= block.myEstimate;
+            if (aBlock.myEstimate >= 0f)
+                return;
+
+            float time = GetBlockBuildTime(aBlock.myBlock, aBlock.myConstructType);
+            aBlock.myEstimate = time > 0f ? time : 1f / Session.Instance.config.zeroTimeBlocksPerPass;
+        }
+
+        // Back at its own rank, ahead of what was queued after it.
+        private void QueueInsert(BlockToConstruct aBlock)
+        {
+            SetEstimate(aBlock);
+            int low = 0;
+            int high = myFoundBlocks.Count;
+            while (low < high)
+            {
+                int middle = (low + high) / 2;
+                if (myFoundBlocks[middle].myRank < aBlock.myRank)
+                    low = middle + 1;
+                else
+                    high = middle;
+            }
+            myFoundBlocks.Insert(low, aBlock);
+            myQueueSeconds += aBlock.myEstimate;
+            if (low < myCursor)
+                myCursor++;
+        }
+
+        private void QueueRemoveAt(int anIndex)
+        {
+            myQueueSeconds -= myFoundBlocks[anIndex].myEstimate;
+            myFoundBlocks.RemoveAt(anIndex);
+            if (anIndex < myCursor)
+                myCursor--;
             if (myFoundBlocks.Count == 0)
                 myQueueSeconds = 0f;
-            return block;
         }
 
         protected List<IMyCubeGrid> myCubeGridsScratchpad = new List<IMyCubeGrid>();
 
         // Puts back a block that failed when its timer ended. A failure that counts (a blocked cell, a refused build) gets one
-        // more try; a second one drops it (returns false), so a block that can never be done doesn't keep the job running.
+        // more try at the back; a second one drops it (returns false), so a block that can never be done doesn't keep the job
+        // running. A block that only lost its components keeps its place.
         public bool Requeue(BlockToConstruct aBlock, bool countsAsTry)
         {
             if (aBlock == null)
                 return false;
 
-            if (countsAsTry)
+            if (!countsAsTry)
             {
-                if (aBlock.myRequeueCount >= 1)
-                    return false;
-                aBlock.myRequeueCount++;
+                QueueInsert(aBlock);
+                return true;
             }
 
+            if (aBlock.myRequeueCount >= 1)
+                return false;
+            aBlock.myRequeueCount++;
             QueueAdd(aBlock);
             return true;
         }
@@ -286,15 +323,25 @@ namespace AutoRepair
             public override int GetHashCode() { return Cell.GetHashCode() * 31 + Grid; }
         }
 
+        private const int GroupArmor = 3;
+        private static readonly MyObjectBuilderType ourSurvivalKit = typeof(MyObjectBuilder_SurvivalKit);
+        private static readonly MyObjectBuilderType ourMedicalRoom = typeof(MyObjectBuilder_MedicalRoom);
+        private static readonly MyObjectBuilderType ourCryoChamber = typeof(MyObjectBuilder_CryoChamber);
+
         // Armor ground low gets a plain MyCubeBlock as its FatBlock, so that counts as armor.
-        private static int RepairGroup(IMySlimBlock aBlock)
+        private static int ImportanceGroup(IMySlimBlock aBlock)
         {
+            // First, because a cryo chamber is a ship controller too.
+            MyObjectBuilderType type = aBlock.BlockDefinition.Id.TypeId;
+            if (type == ourSurvivalKit || type == ourMedicalRoom || type == ourCryoChamber)
+                return 0;
+
             IMyCubeBlock fat = aBlock.FatBlock;
             if (fat == null || fat.GetType() == typeof(MyCubeBlock))
-                return 2;
+                return GroupArmor;
             if (fat is IMyPowerProducer || fat is IMyThrust || fat is IMyUserControllableGun || fat is IMyShipController)
-                return 0;
-            return 1;
+                return 1;
+            return 2;
         }
 
         private static int CompareRepairOrder(BlockToConstruct a, BlockToConstruct b)
@@ -312,7 +359,7 @@ namespace AutoRepair
             {
                 BlockToConstruct repair = myRepairList[i];
                 IMySlimBlock block = repair.myBlock;
-                repair.mySortGroup = RepairGroup(block);
+                repair.mySortGroup = ImportanceGroup(block);
                 repair.mySortRatio = block.MaxIntegrity > 0 ? block.Integrity / block.MaxIntegrity : 1f;
                 repair.mySortIndex = i;
             }
@@ -416,8 +463,13 @@ namespace AutoRepair
 
         // The collect runs in slices (Job.RunCollect), so Activate's scan spreads over the start delay and no tick looks at a
         // whole grid: copying a grid's block list is the only step that touches every block at once.
-        private enum CollectStage { Done, Repairs, Builds, MapCells, Seeds, Frontier, Walk, Rest, Queue }
+        private enum CollectStage { Done, Repairs, Builds, MapCells, Seeds, Frontier, Walk, Rest, Queue, Emit }
         private CollectStage myStage = CollectStage.Done;
+        // Builds that can start now and are not armor, by importance group, and the rest, wait here until Emit queues them.
+        private List<BlockToConstruct>[] myPlaceableNow = { new List<BlockToConstruct>(), new List<BlockToConstruct>(), new List<BlockToConstruct>() };
+        private List<BlockToConstruct> myOtherBuilds = new List<BlockToConstruct>();
+        private int myEmitGroup;
+        private int myRepairPos;
         private List<IMySlimBlock> myScanBlocks = new List<IMySlimBlock>();
         private List<ProjectedCell> myCells = new List<ProjectedCell>();
         private int myIndex;
@@ -431,10 +483,12 @@ namespace AutoRepair
         {
             myFoundBlocks.Clear();
             myQueueSeconds = 0f;
+            myCursor = 0;
+            myRankCounter = 0;
             myPassLeft = -1;
             myDentSweep.Clear();
             myDentSweepIndex = -1;
-            myRepairList.Clear();
+            ClearOrdering();
             myBuildList.Clear();
             myScanBlocks.Clear();
             myCells.Clear();
@@ -495,9 +549,6 @@ namespace AutoRepair
                             break;
                         myScanBlocks.Clear();
                         SortRepairs();
-                        for (int i = 0; i < myRepairList.Count; i++)
-                            QueueAdd(myRepairList[i]);
-                        myRepairList.Clear();
                         NextStage(CollectStage.Builds);
                         break;
 
@@ -593,12 +644,39 @@ namespace AutoRepair
                         for (; myIndex < myWalkOrder.Count && items > 0; myIndex++, items--)
                         {
                             BlockToConstruct build = myBuildList[myWalkOrder[myIndex]];
-                            if ((myOverLimit.Count == 0 || !myOverLimit.Contains(KeyOf(build))) && !IsMissingDlc(build))
-                                QueueAdd(build);
+                            if ((myOverLimit.Count != 0 && myOverLimit.Contains(KeyOf(build))) || IsMissingDlc(build))
+                                continue;
+
+                            int group = build.myTouchesBuilt ? ImportanceGroup(build.myBlock) : GroupArmor;
+                            (group < GroupArmor ? myPlaceableNow[group] : myOtherBuilds).Add(build);
                         }
                         if (myIndex < myWalkOrder.Count)
                             break;
-                        FinishCollect();
+                        myEmitGroup = 0;
+                        myRepairPos = 0;
+                        NextStage(CollectStage.Emit);
+                        break;
+
+                    // Each importance group in turn: its repairs (most damaged first), then its builds that can start now.
+                    case CollectStage.Emit:
+                        while (myEmitGroup <= GroupArmor && items > 0)
+                        {
+                            for (; myRepairPos < myRepairList.Count && myRepairList[myRepairPos].mySortGroup == myEmitGroup && items > 0; myRepairPos++, items--)
+                                QueueAdd(myRepairList[myRepairPos]);
+                            if (myRepairPos < myRepairList.Count && myRepairList[myRepairPos].mySortGroup == myEmitGroup)
+                                break;
+
+                            List<BlockToConstruct> builds = myEmitGroup < GroupArmor ? myPlaceableNow[myEmitGroup] : myOtherBuilds;
+                            for (; myIndex < builds.Count && items > 0; myIndex++, items--)
+                                QueueAdd(builds[myIndex]);
+                            if (myIndex < builds.Count)
+                                break;
+
+                            myIndex = 0;
+                            myEmitGroup++;
+                        }
+                        if (myEmitGroup > GroupArmor)
+                            FinishCollect();
                         break;
                 }
             }
@@ -611,8 +689,17 @@ namespace AutoRepair
             myIndex = 0;
         }
 
+        private void ClearOrdering()
+        {
+            myRepairList.Clear();
+            for (int i = 0; i < myPlaceableNow.Length; i++)
+                myPlaceableNow[i].Clear();
+            myOtherBuilds.Clear();
+        }
+
         private void FinishCollect()
         {
+            ClearOrdering();
             myBuildList.Clear();
             myWalkOrder.Clear();
             SkippedDlcText = mySkippedDlc == 0 ? null
@@ -779,9 +866,9 @@ namespace AutoRepair
             return count;
         }
 
-        // A block goes back in the queue; its needs count toward the summary. TryActivate already listed them unless the
-        // block changed type since.
-        private void RequeueSearched(BlockToConstruct aBlock, bool needsListed)
+        // A block the search passes over stays in its place; its needs count toward the summary. TryActivate already listed
+        // them unless the block changed type since.
+        private void PassOver(BlockToConstruct aBlock, bool needsListed)
         {
             if (!needsListed)
                 GetMissingComponents(aBlock.myBlock, aBlock.myConstructType, myCandidateNeeds);
@@ -790,11 +877,17 @@ namespace AutoRepair
                 AddAmount(myPassNeeds, pair.Key, pair.Value);
                 AddAmount(myPassBlocks, pair.Key, 1);
             }
-            QueueAdd(aBlock);
+            myCursor++;
         }
 
-        // One pass over the queue: the first block that can be done now becomes the active block, with the inventories
-        // holding its components. The others go to the back of the queue.
+        public void RetryPassedOver()
+        {
+            if (myPassLeft < 0)
+                myCursor = 0;
+        }
+
+        // One pass over the queue from the cursor: the first block that can be done now becomes the active block, with the
+        // inventories holding its components. The others stay where they are, and the cursor moves on past them.
         public SearchResult GetActiveBlock(InventoryHelper anInventoryHelper, ActiveBlock anActiveBlock, ref int aBudget)
         {
             if (myPassLeft < 0)
@@ -810,20 +903,28 @@ namespace AutoRepair
                     return SearchResult.Busy;
                 aBudget--;
                 myPassLeft--;
-                BlockToConstruct block = QueueTake();
+                if (myCursor >= myFoundBlocks.Count)
+                    myCursor = 0;
+                BlockToConstruct block = myFoundBlocks[myCursor];
                 bool needsListed = false;
 
                 switch (block.myConstructType)
                 {
                     case ConstructType.Build:
-                        // A build is not requeued while the projector has no projected grid.
+                        // A build is dropped while the projector has no projected grid.
                         if (Projector.ProjectedGrid == null)
+                        {
+                            QueueRemoveAt(myCursor);
                             break;
+                        }
 
                         if (Reader.CanBuild(Projector, block))
                         {
                             if (TryActivate(block, anInventoryHelper, anActiveBlock))
+                            {
+                                QueueRemoveAt(myCursor);
                                 return Found();
+                            }
                             needsListed = true;
                         }
                         else
@@ -843,9 +944,12 @@ namespace AutoRepair
 
                         // Welded fully by someone else since it was queued: nothing left to do.
                         if (block.myConstructType == ConstructType.Build && Reader.IsFullyBuilt(Projector, block))
+                        {
+                            QueueRemoveAt(myCursor);
                             break;
+                        }
 
-                        RequeueSearched(block, needsListed);
+                        PassOver(block, needsListed);
                         break;
                     case ConstructType.Repair:
                         if (Reader.ShouldChangeRepairToBuild(Projector, block))
@@ -855,12 +959,13 @@ namespace AutoRepair
                         }
                         else if (TryActivate(block, anInventoryHelper, anActiveBlock))
                         {
+                            QueueRemoveAt(myCursor);
                             return Found();
                         }
                         else
                             needsListed = true;
 
-                        RequeueSearched(block, needsListed);
+                        PassOver(block, needsListed);
                         break;
                 }
             }
