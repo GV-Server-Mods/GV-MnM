@@ -51,6 +51,8 @@ namespace AutoRepair
         // Job waiting for components: seconds waited, or -1 when not waiting.
         public int myWaitSeconds = -1;
         private const int WaitRecheckSeconds = 5;
+        // While building, blocks passed over for parts get another look this often.
+        private int myRetrySeconds;
         public string myWaitSummary;
         // The component cargo is most short of ("Steel Plate x340"), for the message to the owner.
         private string myWaitNeed;
@@ -159,6 +161,12 @@ namespace AutoRepair
                 }
                 if (myWaitSeconds % WaitRecheckSeconds != 0 && !myBlockSource.IsSearching)
                     return;
+                myBlockSource.RetryPassedOver();
+            }
+            else if (++myRetrySeconds >= WaitRecheckSeconds)
+            {
+                myRetrySeconds = 0;
+                myBlockSource.RetryPassedOver();
             }
 
             // This second's steps run on the ticks that follow, a few per tick, as the session's budget allows (RunSteps).
