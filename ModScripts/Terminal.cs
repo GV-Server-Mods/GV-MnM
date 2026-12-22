@@ -82,14 +82,9 @@ namespace AutoRepair
 
             if (controlsCreated) return;
 
-            // Seperate A
-            var sepA = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlSeparator, IMyProjector>("SepARepair");
-            sepA.Enabled = Block => true;
-            sepA.SupportsMultipleBlocks = false;
-            sepA.Visible = Block => IsProjector(Block);
-            AddControl(sepA, controls);
-
-            AddHeading("AllowedWorkLabel", "Allowed Work", controls);
+            // Each section starts with a separator line and a capitals heading between rules.
+            AddSeparator("SepARepair", controls);
+            AddHeading("AllowedWorkLabel", "ALLOWED WORK", controls);
 
             // Allow Repairs
             var repairs = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlCheckbox, IMyProjector>("AllowRepairs");
@@ -113,15 +108,8 @@ namespace AutoRepair
             building.Setter = (Block, Value) => SetAllowBuilding(Block, Value);
             AddControl(building, controls);
 
-            // Tag Warning
-            var tagLabel = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlLabel, IMyProjector>("TagLabel");
-            tagLabel.Enabled = Block => true;
-            tagLabel.SupportsMultipleBlocks = false;
-            tagLabel.Visible = Block => IsProjectorAndTaggable(Block);
-            tagLabel.Label = MyStringId.GetOrCompute($"***Don't Forget To Add Tags\n    To Containers: {config.containerTag}***");
-            AddControl(tagLabel, controls);
-
-            AddHeading("JobLabel", "Job", controls);
+            AddSeparator("SepJob", controls);
+            AddHeading("JobLabel", "JOB", controls);
 
             // Activate | Stop: one switch, the lit half is the job's state. The game greys out a whole control, not a half.
             var job = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlOnOffSwitch, IMyProjector>("MnMJob");
@@ -181,10 +169,18 @@ namespace AutoRepair
             assemblerLists.Title = MyStringId.GetOrCompute("Select Assembler To Queue Components");
             assemblerLists.Tooltip = MyStringId.GetOrCompute("The assembler that Check Missing Comps sends the missing parts to.");
             assemblerLists.ListContent = GetAssemblerList;
-            assemblerLists.VisibleRowsCount = 5;
+            assemblerLists.VisibleRowsCount = 4;
             assemblerLists.Multiselect = false;
             assemblerLists.ItemSelected = SetAssembler;
             AddControl(assemblerLists, controls);
+
+            // Tag Warning, above the cargo controls it is about
+            var tagLabel = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlLabel, IMyProjector>("TagLabel");
+            tagLabel.Enabled = Block => true;
+            tagLabel.SupportsMultipleBlocks = false;
+            tagLabel.Visible = Block => IsProjectorAndTaggable(Block);
+            tagLabel.Label = MyStringId.GetOrCompute($"***Add tag {config.containerTag} to containers***");
+            AddControl(tagLabel, controls);
 
             // Missing Comps
             var missingComps = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlButton, IMyProjector>("MissingComps");
@@ -217,13 +213,23 @@ namespace AutoRepair
             controlsCreated = true;
         }
 
+        private void AddSeparator(string id, List<IMyTerminalControl> controls)
+        {
+            var separator = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlSeparator, IMyProjector>(id);
+            separator.Enabled = Block => true;
+            separator.SupportsMultipleBlocks = false;
+            separator.Visible = Block => IsProjector(Block);
+            AddControl(separator, controls);
+        }
+
+        // A label costs about two text lines of height per line of text, so headings stay one line.
         private void AddHeading(string id, string title, List<IMyTerminalControl> controls)
         {
             var heading = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlLabel, IMyProjector>(id);
             heading.Enabled = Block => true;
             heading.SupportsMultipleBlocks = false;
             heading.Visible = Block => IsProjector(Block);
-            heading.Label = MyStringId.GetOrCompute(title);
+            heading.Label = MyStringId.GetOrCompute("=== " + title + " ===");
             AddControl(heading, controls);
         }
 
@@ -410,7 +416,7 @@ namespace AutoRepair
             var settings = GetSettings(block);
             int amount = settings == null ? 0 : settings.TokensToAdd;
             int boostTime = config == null ? 0 : config.boostTime;
-            return $"Spend {amount} {tokenName}\nfor {TimeSpan.FromSeconds((double)boostTime * amount)} of boost";
+            return $"{amount} {tokenName} = {TimeSpan.FromSeconds((double)boostTime * amount)} boost";
         }
 
         // The server takes the items and adds the time; the client only checks an amount was typed.
