@@ -54,8 +54,8 @@ namespace AutoRepair
         // While building, blocks passed over for parts get another look this often.
         private int myRetrySeconds;
         public string myWaitSummary;
-        // The component cargo is most short of ("Steel Plate x340"), for the message to the owner.
-        private string myWaitNeed;
+        // The component cargo is most short of ("Steel Plate x340"), for the message to the owner and the status line.
+        public string myWaitNeed;
         private bool myWaitNoticeSent;
         private Dictionary<MyDefinitionId, int> myWaitComponents = new Dictionary<MyDefinitionId, int>(MyDefinitionId.Comparer);
         private Dictionary<MyDefinitionId, int> myWaitNeeded = new Dictionary<MyDefinitionId, int>(MyDefinitionId.Comparer);
@@ -649,7 +649,7 @@ namespace AutoRepair
 
         private void Boost()
         {
-            if (settings.TokenTimer <= 0 || !settings.BoostEnabled)
+            if (settings.TokenTimer <= 0)
             {
                 if (IsBoosted)
                 {
@@ -658,7 +658,7 @@ namespace AutoRepair
                         myTimeLeft *= Session.Instance.config.boostAmount;
                 }
             }
-            else if (settings.BoostEnabled)
+            else
             {
                 if (myActiveBlock.IsValid())
                     settings.TokenTimer--;

@@ -105,7 +105,7 @@ namespace AutoRepair
         // Server: set by the session while this M&M is in its loop (Session.AddWorking).
         public bool InLoop;
         public int LoopTick;
-        // Server: a job runs (Enabled and Activated). Only then does the M&M have a 100-tick update and a place in the loop.
+        // Server: a job runs (Activated). Only then does the M&M have a 100-tick update and a place in the loop.
         public bool IsJobRunning { get; private set; }
 
         public override void Init(MyObjectBuilder_EntityBase objectBuilder)
@@ -150,7 +150,7 @@ namespace AutoRepair
         // Server: joins or leaves the session's loop and the 100-tick check as a job starts or ends.
         internal void UpdateJobRunning()
         {
-            bool running = settings != null && settings.Enabled && settings.Activated;
+            bool running = settings != null && settings.Activated;
             if (running == IsJobRunning)
                 return;
 
@@ -184,12 +184,12 @@ namespace AutoRepair
             if (settings == null || Projector == null || Projector.Closed || IsJobRunning)
                 return;
 
-            if (settings.Enabled && Projector.IsWorking && !settings.Activated)
+            if (Projector.IsWorking && !settings.Activated)
             {
                 myCanConstruct = CanConstruct();
 
                 // A start-up check that failed earlier (moving, ownership) clears once it passes, so the panel
-                // shows "Ready To Activate" again. Job results (Completed, Missing_Components) stay on screen.
+                // shows "Ready To Start" again. Job results (Completed, Missing_Components) stay on screen.
                 if (myCanConstruct && IsStartCheckError(results))
                     results = RepairErrors.None;
             }
@@ -334,7 +334,7 @@ namespace AutoRepair
                 return;
 
             StartState state;
-            if (!settings.Enabled || !Projector.IsWorking)
+            if (!Projector.IsWorking)
                 state = StartState.Off;
             else if (settings.Activated)
                 state = StartState.Running;
@@ -381,18 +381,10 @@ namespace AutoRepair
                 return;
             }
 
-            if (change._enabled.HasValue)
-            {
-                settings.Enabled = change._enabled.Value;
-                if (settings.Enabled)
-                    OnEnabledByPlayer();
-            }
             if (change._allowRepairs.HasValue)
                 settings.AllowRepairs = change._allowRepairs.Value;
             if (change._allowBuild.HasValue)
                 settings.AllowBuild = change._allowBuild.Value;
-            if (change._boostEnabled.HasValue)
-                settings.BoostEnabled = change._boostEnabled.Value;
             if (change._tokensToAdd.HasValue)
                 settings.TokensToAdd = Math.Max(0, Math.Min(change._tokensToAdd.Value, MaxBoostItems));
             if (change._selectedAssembler.HasValue)
@@ -402,25 +394,32 @@ namespace AutoRepair
                 if (change._activated.Value)
                     RequestActivate(steamId);
                 else
-                    myJob.ConstructionReset();
+                    RequestStop();
             }
 
             UpdateStartState();
         }
 
-        // Server: switching the M&M on clears a finished job's Activate and works out at once whether it may start.
-        public void OnEnabledByPlayer()
+        // Server: Stop pressed (an Activate-off request). Ends the running or waiting job and leaves the M&M ready. It counts
+        // like any job end for Job_Cooldown_Seconds (UpdateJobRunning), and does nothing when no job runs.
+        public void RequestStop()
         {
+            if (settings == null || !settings.Activated)
+                return;
+
             myJob.ConstructionReset();
+            results = RepairErrors.None;
+            myJob.myStoppedBy = RepairErrors.None;
             if (Projector.IsWorking)
                 myCanConstruct = CanConstruct();
             UpdateStartState();
+            SetDetailInfo();
         }
 
         // Server: Activate pressed. Checked here whatever the player's button showed.
         public void RequestActivate(ulong steamId)
         {
-            if (settings == null || settings.Activated || !settings.Enabled || !Projector.IsWorking)
+            if (settings == null || settings.Activated || !Projector.IsWorking)
                 return;
 
             myOwnershipDirty = true;
@@ -511,10 +510,9 @@ namespace AutoRepair
 
             int seconds = (int)Math.Min((long)session.config.boostTime * amount, int.MaxValue - settings.TokenTimer);
             settings.TokenTimer += seconds;
-            settings.BoostEnabled = true;
             SaveNow();
             Comms.NotifyPlayer(steamId, $"Added {TimeSpan.FromSeconds(seconds)} of boost", true);
-            if (settings.Enabled && Projector.IsWorking)
+            if (Projector.IsWorking)
                 SetDetailInfo();
         }
 
@@ -682,7 +680,7 @@ namespace AutoRepair
         {
             try
             {
-                Settings data = new Settings(Projector.EntityId);
+                Settings data = NewSettings(Projector.EntityId);
 
                 // The storage component is made here, never while the game saves: adding a component to the block during
                 // its serialize makes the first save fail with "Collection was modified".
@@ -706,6 +704,18 @@ namespace AutoRepair
                             data._tokenTimer = 0;
                     }
 
+                    // Enable M&M is gone. A block saved with it off was stopped, so it does not resume; one saved with it
+                    // on (or never touched, or saved since) keeps its Activated. Allow Repairs saved as never set was off.
+                    if (data._enabled == false)
+                    {
+                        data._buildTimer = 0;
+                        data._activated = false;
+                    }
+                    data._enabled = null;
+                    data._boostEnabled = null;
+                    if (!data._allowRepairs.HasValue)
+                        data._allowRepairs = false;
+
                     data._blockId = Projector.EntityId;
                     return data;
                 }
@@ -715,9 +725,14 @@ namespace AutoRepair
             catch(Exception ex)
             {
                 MyLog.Default.WriteLineAndConsole($"M&M LoadSettings Exception: {ex}");
-                Settings data = new Settings(Projector.EntityId);
-                return data;
+                return NewSettings(Projector.EntityId);
             }
+        }
+
+        // A new block starts with Allow Repairs on, set outright so a later load reads it as saved.
+        private static Settings NewSettings(long blockId)
+        {
+            return new Settings(blockId) { _allowRepairs = true };
         }
 
         // The game asks this when it saves the block, but only when this logic sits alone on the block: with a second game

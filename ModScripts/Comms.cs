@@ -47,6 +47,7 @@ namespace AutoRepair
         [ProtoMember(6)] public MyFixedPoint amount;
         [ProtoMember(7)] public bool boolean;
         [ProtoMember(8)] public List<MissingComps> comps;
+        [ProtoMember(9)] public string status;
     }
 
     [ProtoContract]
@@ -157,9 +158,9 @@ namespace AutoRepair
             MyAPIGateway.Multiplayer.SendMessageTo(ChannelId, Pack(DataType.SendSettings, new ObjectContainer() { settings = copy, blockId = blockId }), steamId);
         }
 
-        public static byte[] PackDetailInfo(string text, long blockId)
+        public static byte[] PackDetailInfo(string text, string status, long blockId)
         {
-            return Pack(DataType.DetailInfo, new ObjectContainer() { text = text, blockId = blockId });
+            return Pack(DataType.DetailInfo, new ObjectContainer() { text = text, status = status, blockId = blockId });
         }
 
         public static void SendPacked(byte[] data, ulong steamId)
@@ -356,8 +357,9 @@ namespace AutoRepair
                 case DataType.DetailInfo:
                 {
                     var logic = GetLogic(packet.blockId);
-                    if (logic == null || logic.myDetailInfo == packet.text) return;
+                    if (logic == null || (logic.myDetailInfo == packet.text && logic.myStatusLine == packet.status)) return;
                     logic.myDetailInfo = packet.text;
+                    logic.myStatusLine = packet.status;
                     logic.Projector.RefreshCustomInfo();
                     Session.RefreshControls(logic.Projector);
                     return;

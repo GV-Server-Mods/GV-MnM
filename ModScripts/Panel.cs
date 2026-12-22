@@ -24,7 +24,10 @@ namespace AutoRepair
         private string mySkippedDlcText => myJob.mySkippedDlcText;
 
         private StringBuilder myDetailBuilder = new StringBuilder();
+        private StringBuilder myStatusBuilder = new StringBuilder();
         public string myDetailInfo;
+        // The short status under the Activate/Stop switch, sent with the info text.
+        public string myStatusLine;
         public string DetailInfo
         {
             get { return myDetailInfo; }
@@ -45,101 +48,142 @@ namespace AutoRepair
         private void SetDetailInfo(string text = null)
         {
             myDetailBuilder.Clear();
+            myStatusBuilder.Clear();
 
             myDetailBuilder.AppendLine("\n M&M Info");
 
-            if (!settings.Enabled)
+            if (settings.TokenTimer > 0)
+                myDetailBuilder.AppendLine($" Boost remaining: {TimeSpan.FromSeconds(settings.TokenTimer)}");
+
+            // The status line under the Activate/Stop switch says the same as these lines, in fewer words.
+            string status = null;
+            if (settings.Activated && myJob.IsAdminPaused)
             {
-                myDetailBuilder.AppendLine("Status = Off");
+                myDetailBuilder.AppendLine("Status: Paused by an admin");
+                status = "Paused by an admin";
+            }
+            else if (settings.Activated && myJob.IsPaused)
+            {
+                int left = Math.Max(0, Session.Instance.config.waitForComponents - myJob.myPauseSeconds);
+                myDetailBuilder.AppendLine("Status: Paused: projector not working");
+                myDetailBuilder.AppendLine($"   Stops in {TimeSpan.FromSeconds(left)} unless it works again");
+                status = "Paused: projector not working";
+            }
+            else if (!Projector.IsWorking)
+            {
+                myDetailBuilder.AppendLine("Status: Projector not working");
+                status = "Projector not working";
+            }
+            else if (settings.Activated && myJob.IsLockedOut)
+            {
+                myDetailBuilder.AppendLine("Status: Paused: grid under attack");
+                myDetailBuilder.AppendLine($"   Work resumes in {myJob.LockoutSeconds} s");
+                status = $"Paused: grid under attack, resumes in {myJob.LockoutSeconds} s";
+            }
+            else if (settings.Activated && myJob.IsStarting)
+            {
+                myDetailBuilder.AppendLine("Status: Starting ...");
+                status = "Starting ...";
+            }
+            else if (settings.Activated && !myHasCompletedConstruction)
+            {
+                myDetailBuilder.AppendLine("Status: Constructing");
+                string progress = AppendProgress();
+
+                string waiting = null;
+                if (myWaitSeconds >= 0)
+                {
+                    int left = Math.Max(0, Session.Instance.config.waitForComponents - myWaitSeconds);
+                    myDetailBuilder.AppendLine(string.IsNullOrEmpty(myWaitSummary) ? "Waiting for components" : $"Waiting: {myWaitSummary}");
+                    myDetailBuilder.AppendLine($"   Stops in {TimeSpan.FromSeconds(left)} unless it arrives");
+                    waiting = myJob.myWaitNeed != null ? $"Waiting for {myJob.myWaitNeed}" : "Waiting for components";
+                }
+                else
+                {
+                    myDetailBuilder.AppendLine($"   ETA: {TimeSpan.FromSeconds(myJob.EtaSeconds)}");
+                    if (myActiveBlock != null && myActiveBlock.IsValid())
+                        myDetailBuilder.AppendLine($"Block: {myActiveBlock.myBlockToConstruct.myBlock.BlockDefinition.DisplayNameText}");
+                    else
+                    {
+                        myDetailBuilder.AppendLine("Searching ...");
+                        if (progress == null)
+                            waiting = "Searching ...";
+                    }
+                }
+
+                if (waiting != null)
+                    myStatusBuilder.Append(waiting);
+                if (progress != null)
+                    myStatusBuilder.Append(waiting != null ? "\n" : "").Append(progress);
+                if (myStatusBuilder.Length == 0)
+                    myStatusBuilder.Append("Working ...");
+            }
+            else if (!settings.Activated && results == RepairErrors.None && myRule == StartState.Ready)
+            {
+                myDetailBuilder.AppendLine("Status: Ready To Start");
+                status = "Ready To Start";
             }
             else
             {
-                if (settings.TokenTimer > 0 && settings.BoostEnabled)
-                    myDetailBuilder.AppendLine($" Boost ON | Remaining: {TimeSpan.FromSeconds(settings.TokenTimer)}");
-                else
-                    myDetailBuilder.AppendLine($" Boost OFF | Remaining: {TimeSpan.FromSeconds(settings.TokenTimer)}");
-
-                if (settings.Activated && myJob.IsAdminPaused)
-                    myDetailBuilder.AppendLine("Status: Paused by an admin");
-                else if (settings.Activated && myJob.IsPaused)
-                {
-                    int left = Math.Max(0, Session.Instance.config.waitForComponents - myJob.myPauseSeconds);
-                    myDetailBuilder.AppendLine("Status: Paused: projector not working");
-                    myDetailBuilder.AppendLine($"   Stops in {TimeSpan.FromSeconds(left)} unless it works again");
-                }
-                else if (!Projector.IsWorking)
-                    myDetailBuilder.AppendLine("Status: Projector not working");
-                else if (settings.Activated && myJob.IsLockedOut)
-                {
-                    myDetailBuilder.AppendLine("Status: Paused: grid under attack");
-                    myDetailBuilder.AppendLine($"   Work resumes in {myJob.LockoutSeconds} s");
-                }
-                else if (settings.Activated && myJob.IsStarting)
-                    myDetailBuilder.AppendLine("Status: Starting ...");
-                else if (settings.Activated && !myHasCompletedConstruction)
-                {
-                    myDetailBuilder.AppendLine("Status: Constructing");
-                    AppendProgress();
-
-                    if (myWaitSeconds >= 0)
-                    {
-                        int left = Math.Max(0, Session.Instance.config.waitForComponents - myWaitSeconds);
-                        myDetailBuilder.AppendLine(string.IsNullOrEmpty(myWaitSummary) ? "Waiting for components" : $"Waiting: {myWaitSummary}");
-                        myDetailBuilder.AppendLine($"   Stops in {TimeSpan.FromSeconds(left)} unless it arrives");
-                    }
-                    else
-                    {
-                        myDetailBuilder.AppendLine($"   ETA: {TimeSpan.FromSeconds(myJob.EtaSeconds)}");
-                        if (myActiveBlock != null && myActiveBlock.IsValid())
-                            myDetailBuilder.AppendLine($"Block: {myActiveBlock.myBlockToConstruct.myBlock.BlockDefinition.DisplayNameText}");
-                        else
-                            myDetailBuilder.AppendLine("Searching ...");
-                    }
-                }
-                else if (!settings.Activated && results == RepairErrors.None && myRule == StartState.Ready)
-                    myDetailBuilder.AppendLine("Status: Ready To Activate");
-                else
-                    myDetailBuilder.AppendLine("Status: Idle");
-
-                if (!settings.Activated && myRule != StartState.Ready)
-                    myDetailBuilder.AppendLine($"   {RuleText()}");
-
-                if (settings.AllowBuild && !BuildPathAvailable)
-                    myDetailBuilder.AppendLine(settings.AllowRepairs
-                        ? "Building needs the Multigrid Projector plugin. Repairing only."
-                        : "Building needs the Multigrid Projector plugin.");
-
-                bool failed = myFailedBuilds + myFailedRepairs > 0;
-                string tag = Session.Instance.config.containerTag;
-                if (results == RepairErrors.No_Containers)
-                    myDetailBuilder.AppendLine(string.IsNullOrEmpty(tag)
-                        ? "   Job Result: No containers on this grid"
-                        : $"   Job Result: No containers tagged {tag}. Add {tag} to a container's name.");
-                else if (results == RepairErrors.Completed && failed)
-                    myDetailBuilder.AppendLine($"   Job Result: Stopped: {myJob.FailedBlocksText()}");
-                else if (results != RepairErrors.None && results == myJob.myStoppedBy)
-                    myDetailBuilder.AppendLine($"   Job Result: Stopped: {Job.StoppedText(results)}");
-                else if (results != RepairErrors.None && results != RepairErrors.Building_Needs_MGP)
-                {
-                    myDetailBuilder.AppendLine($"   Job Result:{results}");
-                    if (results == RepairErrors.Missing_Components && !string.IsNullOrEmpty(myWaitSummary))
-                        myDetailBuilder.AppendLine($"   {myWaitSummary}");
-                    if (results == RepairErrors.Missing_Components && failed)
-                        myDetailBuilder.AppendLine($"   Stopped: {myJob.FailedBlocksText()}");
-                }
-
-                if (!string.IsNullOrEmpty(mySkippedDlcText))
-                    myDetailBuilder.AppendLine($"   {mySkippedDlcText}");
-
-                if (myOverLimitBuilds > 0)
-                    myDetailBuilder.AppendLine(myOverLimitBuilds == 1
-                        ? "   1 block is over a block or PCU limit"
-                        : $"   {myOverLimitBuilds} blocks are over a block or PCU limit");
+                myDetailBuilder.AppendLine("Status: Idle");
+                status = "Idle";
             }
+
+            if (!settings.Activated && myRule != StartState.Ready)
+            {
+                myDetailBuilder.AppendLine($"   {RuleText()}");
+                status = RuleText();
+            }
+
+            if (settings.AllowBuild && !BuildPathAvailable)
+                myDetailBuilder.AppendLine(settings.AllowRepairs
+                    ? "Building needs the Multigrid Projector plugin. Repairing only."
+                    : "Building needs the Multigrid Projector plugin.");
+
+            bool failed = myFailedBuilds + myFailedRepairs > 0;
+            string tag = Session.Instance.config.containerTag;
+            string result = null;
+            if (results == RepairErrors.No_Containers)
+                result = string.IsNullOrEmpty(tag)
+                    ? "Job Result: No containers on this grid"
+                    : $"Job Result: No containers tagged {tag}. Add {tag} to a container's name.";
+            else if (results == RepairErrors.Completed && failed)
+                result = $"Job Result: Stopped: {myJob.FailedBlocksText()}";
+            else if (results != RepairErrors.None && results == myJob.myStoppedBy)
+                result = $"Job Result: Stopped: {Job.StoppedText(results)}";
+            else if (results != RepairErrors.None && results != RepairErrors.Building_Needs_MGP)
+            {
+                result = $"Job Result:{results}";
+                if (results == RepairErrors.Missing_Components && !string.IsNullOrEmpty(myWaitSummary))
+                    result += $"\n   {myWaitSummary}";
+                if (results == RepairErrors.Missing_Components && failed)
+                    result += $"\n   Stopped: {myJob.FailedBlocksText()}";
+            }
+
+            if (result != null)
+            {
+                myDetailBuilder.AppendLine("   " + result);
+                // Only a job that has ended is "the result"; while a job runs the status line shows the job.
+                if (!settings.Activated && myRule == StartState.Ready && Projector.IsWorking)
+                    status = result;
+            }
+            else if (!settings.Activated && myRule == StartState.Ready && Projector.IsWorking && results == RepairErrors.Building_Needs_MGP)
+                status = "Building needs the Multigrid Projector plugin";
+
+            if (!string.IsNullOrEmpty(mySkippedDlcText))
+                myDetailBuilder.AppendLine($"   {mySkippedDlcText}");
+
+            if (myOverLimitBuilds > 0)
+                myDetailBuilder.AppendLine(myOverLimitBuilds == 1
+                    ? "   1 block is over a block or PCU limit"
+                    : $"   {myOverLimitBuilds} blocks are over a block or PCU limit");
 
             if (!string.IsNullOrEmpty(text))
                 myDetailBuilder.AppendLine(text);
 
+            if (status != null)
+                myStatusBuilder.Append(status);
+            myStatusLine = myStatusBuilder.ToString();
             DetailInfo = myDetailBuilder.ToString();
         }
 
@@ -165,15 +209,18 @@ namespace AutoRepair
                 .Append(", ").Append(left).Append(" blocks left, work ").Append(myJob.WorkPerTick.ToString("0.0")).Append(" a tick");
         }
 
-        private void AppendProgress()
+        // Writes the panel's progress line and returns the status line's wording of it ("120 of 150 built (80%)"), or null.
+        private string AppendProgress()
         {
             int total = myJob.TotalCount;
             if (total <= 0)
-                return;
+                return null;
 
             int done = Math.Min(myJob.DoneCount, total);
+            int percent = done * 100 / total;
             string verb = myBlockSource.IsBuilding ? (myBlockSource.IsRepairing ? "Done" : "Built") : "Repaired";
-            myDetailBuilder.AppendLine($"   {verb} {done} of {total} ({done * 100 / total}%)");
+            myDetailBuilder.AppendLine($"   {verb} {done} of {total} ({percent}%)");
+            return $"{done} of {total} {verb.ToLowerInvariant()} ({percent}%)";
         }
 
         private void CustomInfo(IMyTerminalBlock block, StringBuilder builder)
@@ -189,7 +236,7 @@ namespace AutoRepair
             bool isNew = !myViewers.ContainsKey(steamId);
             myViewers[steamId] = MyAPIGateway.Session.GameplayFrameCounter;
             if (isNew && myDetailInfo != null)
-                Comms.SendPacked(Comms.PackDetailInfo(myDetailInfo, Projector.EntityId), steamId);
+                Comms.SendPacked(Comms.PackDetailInfo(myDetailInfo, myStatusLine, Projector.EntityId), steamId);
         }
 
         private void SendDetailToViewers()
@@ -211,7 +258,7 @@ namespace AutoRepair
             if (myViewers.Count == 0)
                 return;
 
-            byte[] data = Comms.PackDetailInfo(myDetailInfo, Projector.EntityId);
+            byte[] data = Comms.PackDetailInfo(myDetailInfo, myStatusLine, Projector.EntityId);
             foreach (var viewer in myViewers)
                 Comms.SendPacked(data, viewer.Key);
         }

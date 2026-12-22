@@ -31,6 +31,7 @@ namespace AutoRepair
     [ProtoContract]
     public class Settings
     {
+        // Field 1 was Enable M&M and field 9 Enable Boost: gone from the game, still read once when a block loads (Logic.LoadSettings).
         [ProtoMember(1)] public bool? _enabled = null;
         [ProtoMember(2)] public long? _blockId = null;
         [ProtoMember(3)] public int? _buildTimer = null;
@@ -54,7 +55,6 @@ namespace AutoRepair
 
         public Settings(Settings rhs)
         {
-            _enabled = rhs._enabled;
             _blockId = rhs._blockId;
             _buildTimer = rhs._buildTimer;
             _tokenTimer = rhs._tokenTimer;
@@ -62,7 +62,6 @@ namespace AutoRepair
             _tokensToAdd = rhs._tokensToAdd;
             _allowRepairs = rhs._allowRepairs;
             _allowBuild = rhs._allowBuild;
-            _boostEnabled = rhs._boostEnabled;
             _selectedAssembler = rhs._selectedAssembler;
         }
 
@@ -85,20 +84,7 @@ namespace AutoRepair
             }
         }
 
-        public bool BoostEnabled
-        {
-            get { return _boostEnabled ?? false; }
-            set
-            {
-                if (_boostEnabled == value)
-                    return;
-                _boostEnabled = value;
-                var change = Change();
-                change._boostEnabled = value;
-                Comms.SyncSettings(change);
-            }
-        }
-
+        // A new block is made with this on (Logic.LoadSettings); a saved block keeps what it saved.
         public bool AllowRepairs
         {
             get { return _allowRepairs ?? false; }
@@ -142,20 +128,6 @@ namespace AutoRepair
             }
         }
 
-        public bool Enabled
-        {
-            get { return _enabled ?? false; }
-            set
-            {
-                if (_enabled == value)
-                    return;
-                _enabled = value;
-                var change = Change();
-                change._enabled = value;
-                Comms.SyncSettings(change);
-            }
-        }
-
         public int TokensToAdd
         {
             get { return _tokensToAdd ?? 0; }
@@ -186,8 +158,6 @@ namespace AutoRepair
         // On a client: applies a change the server sent. Terminal fields only.
         public void ApplyFromServer(Settings change)
         {
-            if (change._enabled.HasValue)
-                _enabled = change._enabled;
             if (change._activated.HasValue)
                 _activated = change._activated;
             if (change._tokensToAdd.HasValue)
@@ -196,8 +166,6 @@ namespace AutoRepair
                 _allowRepairs = change._allowRepairs;
             if (change._allowBuild.HasValue)
                 _allowBuild = change._allowBuild;
-            if (change._boostEnabled.HasValue)
-                _boostEnabled = change._boostEnabled;
             if (change._selectedAssembler.HasValue)
                 _selectedAssembler = change._selectedAssembler;
         }
