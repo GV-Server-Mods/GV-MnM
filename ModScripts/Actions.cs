@@ -17,7 +17,7 @@ namespace AutoRepair
 
         private void CreateActions()
         {
-            var activate = NewAction("MnM_Activate", "MnM Activate", "Start");
+            var activate = NewAction("MnM_Activate", "MnM Start", "Start");
             activate.Action = block => RunAction(() => ActivateAutoRepair(block, 0));
 
             var stop = NewAction("MnM_Stop", "MnM Stop", "SwitchOff");

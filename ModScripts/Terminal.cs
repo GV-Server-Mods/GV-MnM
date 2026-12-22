@@ -111,14 +111,14 @@ namespace AutoRepair
             AddSeparator("SepJob", controls);
             AddHeading("JobLabel", "JOB", controls);
 
-            // Activate | Stop: one switch, the lit half is the job's state. The game greys out a whole control, not a half.
+            // Start | Stop: one switch (the code still calls the Start half Activate, as the toolbar action id does), the lit half is the job's state. The game greys out a whole control, not a half.
             var job = MyAPIGateway.TerminalControls.CreateControl<IMyTerminalControlOnOffSwitch, IMyProjector>("MnMJob");
             job.Enabled = Block => AllowJobSwitch(Block);
             job.SupportsMultipleBlocks = false;
             job.Visible = Block => IsProjector(Block);
             job.Title = MyStringId.GetOrCompute("");
-            job.Tooltip = MyStringId.GetOrCompute("Activate starts a job: the M&M works through the blocks, then stops by itself. Stop ends the job now. The projector's own On/Off pauses a job.");
-            job.OnText = MyStringId.GetOrCompute("Activate");
+            job.Tooltip = MyStringId.GetOrCompute("Start starts a job: the M&M works through the blocks, then stops by itself. Stop ends the job now. The projector's own On/Off pauses a job.");
+            job.OnText = MyStringId.GetOrCompute("Start");
             job.OffText = MyStringId.GetOrCompute("Stop");
             job.Getter = Block => IsJobActive(Block);
             job.Setter = (Block, Value) => SetJobActive(Block, Value);

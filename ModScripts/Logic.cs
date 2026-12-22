@@ -189,7 +189,7 @@ namespace AutoRepair
                 myCanConstruct = CanConstruct();
 
                 // A start-up check that failed earlier (moving, ownership) clears once it passes, so the panel
-                // shows "Ready To Activate" again. Job results (Completed, Missing_Components) stay on screen.
+                // shows "Ready To Start" again. Job results (Completed, Missing_Components) stay on screen.
                 if (myCanConstruct && IsStartCheckError(results))
                     results = RepairErrors.None;
             }

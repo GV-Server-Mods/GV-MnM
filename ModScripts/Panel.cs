@@ -120,8 +120,8 @@ namespace AutoRepair
             }
             else if (!settings.Activated && results == RepairErrors.None && myRule == StartState.Ready)
             {
-                myDetailBuilder.AppendLine("Status: Ready To Activate");
-                status = "Ready To Activate";
+                myDetailBuilder.AppendLine("Status: Ready To Start");
+                status = "Ready To Start";
             }
             else
             {
