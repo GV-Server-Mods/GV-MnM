@@ -51,7 +51,7 @@ namespace AutoRepair
         // A second M&M on a construct that already has a job running may not Activate. true or false text, like Notify_Owner.
         [ProtoMember(12)] [XmlElement("One_Active_Mnm_Per_Construct")] public string oneActivePerConstruct = "true";
         // No M&M work on a construct for this long after a player damages it; 0 is off.
-        [ProtoMember(13)] [XmlElement("Combat_Lockout_Seconds")] public int combatLockoutSeconds = 0;
+        [ProtoMember(13)] [XmlElement("Combat_Lockout_Seconds")] public int combatLockoutSeconds = 60;
         // How long after a job ends before its construct may Activate again; 0 is none.
         [ProtoMember(14)] [XmlElement("Job_Cooldown_Seconds")] public float jobCooldownSeconds = 0f;
 
@@ -162,7 +162,7 @@ namespace AutoRepair
                 r => r.WorkPerTick, c => c.workPerTick, (c, v) => c.workPerTick = v),
             ChoiceField("One_Active_Mnm_Per_Construct", "true", new[] { "true", "false" },
                 r => r.OneActivePerConstruct, c => c.oneActivePerConstruct, (c, v) => c.oneActivePerConstruct = v),
-            IntField("Combat_Lockout_Seconds", 0, 86400, 0,
+            IntField("Combat_Lockout_Seconds", 0, 86400, 60,
                 r => r.CombatLockout, c => c.combatLockoutSeconds, (c, v) => c.combatLockoutSeconds = v),
             FloatField("Job_Cooldown_Seconds", 0f, 86400f, 0f,
                 r => r.JobCooldown, c => c.jobCooldownSeconds, (c, v) => c.jobCooldownSeconds = v),
