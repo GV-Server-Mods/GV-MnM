@@ -172,6 +172,7 @@ namespace AutoRepair
             // This second's steps run on the ticks that follow, a few per tick, as the session's budget allows (RunSteps).
             myStepsLeft = Session.Instance.config.zeroTimeBlocksPerPass;
             myStepsPerTick = (myStepsLeft + 59) / 60;
+            myDamagedLeft = myLogic.DamagedPerSecond;
             SyncBuildTimer();
         }
 
@@ -191,6 +192,8 @@ namespace AutoRepair
         // Steps left this second (Zero_Construction_Time_Blocks_Per_Pass a second) and the most one tick takes.
         private int myStepsLeft;
         private int myStepsPerTick;
+        // Damaged blocks left this second (Logic.DamagedPerSecond); a block with a build time keeps its own pace.
+        private int myDamagedLeft;
         // A build or repair costs this much of the work budget; a block looked at in the search costs 1.
         public const int FinishCost = 10;
 
@@ -239,6 +242,17 @@ namespace AutoRepair
                 if (myTimeLeft > 0)
                     break;
 
+                // The block stays active and is finished first next second.
+                if (IsDamagedOnly(myActiveBlock))
+                {
+                    if (myDamagedLeft <= 0)
+                    {
+                        myStepsLeft = 0;
+                        break;
+                    }
+                    myDamagedLeft--;
+                }
+
                 FinishActiveBlock();
                 spent += FinishCost;
             }
@@ -246,6 +260,12 @@ namespace AutoRepair
             SyncBuildTimer();
             myWorkThisSecond += spent;
             return spent;
+        }
+
+        // A repair with no build time: damage and dents. A destroyed or ground-down block has a build time and keeps it.
+        public static bool IsDamagedOnly(ActiveBlock aBlock)
+        {
+            return aBlock.myBuildTime <= 0f && aBlock.myBlockToConstruct.myConstructType == ConstructType.Repair;
         }
 
         // /mnm pauses every job with one session flag (Session.AdminPaused).
@@ -660,7 +680,8 @@ namespace AutoRepair
             }
             else
             {
-                if (myActiveBlock.IsValid())
+                // Boost only shortens build time, so a damaged-only repair (slowed or not) doesn't spend it.
+                if (myActiveBlock.IsValid() && !IsDamagedOnly(myActiveBlock))
                     settings.TokenTimer--;
 
                 if (!IsBoosted)

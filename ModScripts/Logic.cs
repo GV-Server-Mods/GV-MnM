@@ -108,6 +108,41 @@ namespace AutoRepair
         // Server: a job runs (Activated). Only then does the M&M have a 100-tick update and a place in the loop.
         public bool IsJobRunning { get; private set; }
 
+        // Server: this grid's share of normal speed for damaged blocks (Repair_Speeds, by Ship Core class). Not saved.
+        public float RepairSpeed { get; private set; } = 1f;
+        private int mySpeedCheckedFrame = -SpeedCheckFrames;
+        private const int SpeedCheckFrames = 300;
+
+        // Damaged blocks a second: Zero_Construction_Time_Blocks_Per_Pass times RepairSpeed, at least 1.
+        public int DamagedPerSecond
+        {
+            get
+            {
+                int perPass = Session.Instance.config.zeroTimeBlocksPerPass;
+                return RepairSpeed >= 1f ? perPass : Math.Max(1, (int)(perPass * RepairSpeed + 0.5f));
+            }
+        }
+
+        // Asks Ship Core at most every 5 s. No answer keeps the last speed; no Ship Core or no slow class means normal.
+        private void RefreshRepairSpeed()
+        {
+            Config config = Session.Instance.config;
+            if (!config.RepairSpeedsActive || !ShipCore.Available)
+            {
+                RepairSpeed = 1f;
+                return;
+            }
+
+            int frame = MyAPIGateway.Session.GameplayFrameCounter;
+            if (frame - mySpeedCheckedFrame < SpeedCheckFrames)
+                return;
+            mySpeedCheckedFrame = frame;
+
+            string core = ShipCore.GridCore(Projector.CubeGrid.EntityId);
+            if (core != null)
+                RepairSpeed = config.RepairSpeedFor(core);
+        }
+
         public override void Init(MyObjectBuilder_EntityBase objectBuilder)
         {
             base.Init(objectBuilder);
@@ -158,6 +193,7 @@ namespace AutoRepair
             if (running)
             {
                 myLastUpdate100Frame = MyAPIGateway.Session.GameplayFrameCounter;
+                mySpeedCheckedFrame = myLastUpdate100Frame - SpeedCheckFrames;
                 NeedsUpdate |= MyEntityUpdateEnum.EACH_100TH_FRAME;
                 Session.Instance.AddWorking(this);
             }
@@ -194,6 +230,7 @@ namespace AutoRepair
                     results = RepairErrors.None;
             }
 
+            RefreshRepairSpeed();
             UpdateStartState();
             SetDetailInfo();
         }
@@ -248,6 +285,7 @@ namespace AutoRepair
 
                 myJob.ClearLockout();
                 myJob.Resume();
+                RefreshRepairSpeed();
                 myJob.RunJobSecond();
                 SetDetailInfo();
             }
