@@ -54,6 +54,8 @@ namespace AutoRepair
 
             if (settings.TokenTimer > 0)
                 myDetailBuilder.AppendLine($" Boost remaining: {TimeSpan.FromSeconds(settings.TokenTimer)}");
+            if (RepairSpeed < 1f)
+                myDetailBuilder.AppendLine($" Repair speed: {RepairSpeed * 100f:0}%");
 
             // The status line under the Activate/Stop switch says the same as these lines, in fewer words.
             string status = null;

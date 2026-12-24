@@ -199,7 +199,8 @@ namespace AutoRepair
                 return;
 
             float time = GetBlockBuildTime(aBlock.myBlock, aBlock.myConstructType);
-            aBlock.myEstimate = time > 0f ? time : 1f / Session.Instance.config.zeroTimeBlocksPerPass;
+            int perSecond = aBlock.myConstructType == ConstructType.Repair ? Logic.DamagedPerSecond : Session.Instance.config.zeroTimeBlocksPerPass;
+            aBlock.myEstimate = time > 0f ? time : 1f / perSecond;
         }
 
         // Back at its own rank, ahead of what was queued after it.

@@ -27,6 +27,15 @@ namespace AutoRepair
         [XmlElement("One_Active_Mnm_Per_Construct")] public string OneActivePerConstruct;
         [XmlElement("Combat_Lockout_Seconds")] public string CombatLockout;
         [XmlElement("Job_Cooldown_Seconds")] public string JobCooldown;
+        // An array, not a List: XmlSerializer leaves an absent array null but makes an absent List empty.
+        [XmlArray("Repair_Speeds")] [XmlArrayItem("Class")] public RepairSpeedLine[] RepairSpeeds;
+    }
+
+    // Kept as text, so a rewrite of Config.xml leaves the admin's lines as written.
+    public class RepairSpeedLine
+    {
+        [XmlAttribute("Core")] public string Core;
+        [XmlAttribute("Speed")] public string Speed;
     }
 
     [ProtoContract]
@@ -54,6 +63,15 @@ namespace AutoRepair
         [ProtoMember(13)] [XmlElement("Combat_Lockout_Seconds")] public int combatLockoutSeconds = 0;
         // How long after a job ends before its construct may Activate again; 0 is none.
         [ProtoMember(14)] [XmlElement("Job_Cooldown_Seconds")] public float jobCooldownSeconds = 0f;
+        // Server only. XmlSerializer drops XML comments, so the example is a line M&M skips by name.
+        [ProtoIgnore] [XmlArray("Repair_Speeds")] [XmlArrayItem("Class")]
+        public List<RepairSpeedLine> repairSpeeds = new List<RepairSpeedLine> { new RepairSpeedLine { Core = ExampleCore, Speed = "1" } };
+        public const string ExampleCore = "EXAMPLE_CoreBeaconSubtype";
+
+        // From repairSpeeds: the classes slower than normal, and every Core name listed (for the typo check).
+        [ProtoIgnore] [XmlIgnore] public Dictionary<string, float> SlowCores = new Dictionary<string, float>();
+        [ProtoIgnore] [XmlIgnore] public List<string> TableCores = new List<string>();
+        [ProtoIgnore] [XmlIgnore] public bool RepairSpeedsActive { get { return SlowCores.Count > 0; } }
 
         [ProtoIgnore] [XmlIgnore] public bool NotifyOwner { get { return notifyOwner != "false"; } }
         [ProtoIgnore] [XmlIgnore] public bool OneActivePerConstruct { get { return oneActivePerConstruct != "false"; } }
@@ -285,6 +303,67 @@ namespace AutoRepair
                     spec.SetString(this, rawVal);
                 }
             }
+
+            // An empty table stays empty; only a missing one gets the example line.
+            if (raw.RepairSpeeds == null)
+                missing.Add("Repair_Speeds");
+            else
+                repairSpeeds = new List<RepairSpeedLine>(raw.RepairSpeeds);
+        }
+
+        // Server: reads repairSpeeds. Only slower is allowed: a Speed above 1, 0 or less, NaN or unreadable means 1.
+        private void BuildRepairSpeeds()
+        {
+            SlowCores.Clear();
+            TableCores.Clear();
+            foreach (RepairSpeedLine line in repairSpeeds)
+            {
+                string core = line?.Core?.Trim();
+                if (string.IsNullOrEmpty(core))
+                {
+                    MyLog.Default.WriteLineAndConsole("M&M Config.xml: a Repair_Speeds line has no Core, skipped");
+                    continue;
+                }
+                if (string.Equals(core, ExampleCore, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (TableCores.Contains(core))
+                {
+                    MyLog.Default.WriteLineAndConsole($"M&M Config.xml: Repair_Speeds lists {core} twice, using the first");
+                    continue;
+                }
+                TableCores.Add(core);
+
+                string text = line.Speed ?? "";
+                float speed;
+                if (!float.TryParse(text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out speed)
+                    || float.IsNaN(speed) || speed <= 0f || speed > 1f)
+                {
+                    LogFix($"Repair_Speeds {core} Speed", FormatRaw(text), "1");
+                    continue;
+                }
+                if (speed < 1f)
+                    SlowCores[core] = speed;
+            }
+        }
+
+        public float RepairSpeedFor(string core)
+        {
+            float speed;
+            return core != null && SlowCores.TryGetValue(core, out speed) ? speed : 1f;
+        }
+
+        // Server: one warning per Core name Ship Core has no class for. Returns false when Ship Core gave no answer.
+        public bool CheckRepairSpeedCores()
+        {
+            foreach (string core in TableCores)
+            {
+                bool? known = ShipCore.IsKnownCore(core);
+                if (known == null)
+                    return false;
+                if (!known.Value)
+                    MyLog.Default.WriteLineAndConsole($"M&M Config.xml: Repair_Speeds Core {core} is not a Ship Core class in this world; check the core beacon subtype");
+            }
+            return true;
         }
 
         private static string FormatRaw(string rawVal)
@@ -315,6 +394,7 @@ namespace AutoRepair
                     {
                         for (int i = 0; i < Fields.Length; i++)
                             missing.Add(Fields[i].XmlName);
+                        missing.Add("Repair_Speeds");
                     }
 
                     if (missing.Count > 0)
@@ -336,6 +416,7 @@ namespace AutoRepair
             }
 
             config.Clamp(true);
+            config.BuildRepairSpeeds();
             if (writeFile)
             {
                 try

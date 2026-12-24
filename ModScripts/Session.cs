@@ -41,6 +41,7 @@ namespace AutoRepair
         public int TickWork;
         // Game-update warning: written once per server session (Job.NoteRefusedBuild).
         public bool UpdateWarningLogged;
+        private bool speedTableTried;
 
         // Idle M&Ms whose start state is worked out on the next tick. Ownership events may come off the game thread.
         private List<Logic> pendingChecks = new List<Logic>();
@@ -86,6 +87,12 @@ namespace AutoRepair
             boostAvailable = true;
         }
 
+        // Listens on clients too, where it stays silent: Ship Core sends its server API only on the server.
+        public override void LoadData()
+        {
+            ShipCore.Listen();
+        }
+
         public override void BeforeStart()
         {
             Instance = this;
@@ -115,6 +122,13 @@ namespace AutoRepair
             {
                 if (MyAPIGateway.Session.IsServer)
                 {
+                    // Once, after every mod's BeforeStart; if Ship Core can't answer yet, its first answer checks instead.
+                    if (!speedTableTried)
+                    {
+                        speedTableTried = true;
+                        if (config.RepairSpeedsActive && ShipCore.Available)
+                            ShipCore.TableChecked = config.CheckRepairSpeedCores();
+                    }
                     RunStartChecks();
                     RunWorking();
                     PruneDamaged();
@@ -305,6 +319,7 @@ namespace AutoRepair
         protected override void UnloadData()
         {
             Instance = null;
+            ShipCore.Stop();
             RemoveActions();
             UnhookAdminChat();
             MyAPIGateway.Multiplayer.UnregisterSecureMessageHandler(6200, Comms.MessageHandler);
