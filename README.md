@@ -49,7 +49,7 @@ Per-world settings live in `Config.xml` inside the world's mod storage folder an
 - **Ships with no core** count as the world's selected no-core profile. To slow them too, add a line with that profile's `<SubtypeId>` from the pack's `ShipCoreConfig_No_Core.xml` (`KHARAK-NO-CORE-ALL-GRID-TYPES` on GVK). Without it, grinding off the core beacon repairs at full speed.
 - **Speed** is above `0` and at most `1`: `0.2` welds 5 damaged blocks a second at the default `Zero_Construction_Time_Blocks_Per_Pass` of 25, at least 1. Anything else counts as `1`, with one server log line. M&M never repairs faster than normal.
 - **Normal speed** for a class with no line, a world without Ship Core, or Ship Core with no no-core profile selected (`/core select`).
-- **Damaged blocks only.** Destroyed and ground-down blocks keep their build time, so printing and rebuilding are not slowed.
+- **Damaged blocks only.** Destroyed and ground-down blocks keep their build time, so printing and rebuilding are not slowed. Boost time doesn't run down while the M&M repairs a damaged block.
 - **The example line.** A new `Config.xml`, or one saved before this option, gets `<Class Core="EXAMPLE_CoreBeaconSubtype" Speed="1" />`. It does nothing: replace it or delete it. An empty `<Repair_Speeds />` stays empty.
 - **Typos.** A `Core` name Ship Core has no class for gets one warning in the server log.
 - **The panel** shows `Repair speed: 20%` while an M&M is below 100%.

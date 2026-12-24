@@ -355,14 +355,19 @@ namespace AutoRepair
         // Server: one warning per Core name Ship Core has no class for. Returns false when Ship Core gave no answer.
         public bool CheckRepairSpeedCores()
         {
+            // Every name must get an answer before any warning, so a retry never writes one twice.
+            List<string> unknown = null;
             foreach (string core in TableCores)
             {
                 bool? known = ShipCore.IsKnownCore(core);
                 if (known == null)
                     return false;
                 if (!known.Value)
-                    MyLog.Default.WriteLineAndConsole($"M&M Config.xml: Repair_Speeds Core {core} is not a Ship Core class in this world; check the core beacon subtype");
+                    (unknown ?? (unknown = new List<string>())).Add(core);
             }
+            if (unknown != null)
+                foreach (string core in unknown)
+                    MyLog.Default.WriteLineAndConsole($"M&M Config.xml: Repair_Speeds Core {core} is not a Ship Core class in this world; check the core beacon subtype");
             return true;
         }
 

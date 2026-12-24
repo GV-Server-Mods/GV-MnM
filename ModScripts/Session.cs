@@ -41,7 +41,10 @@ namespace AutoRepair
         public int TickWork;
         // Game-update warning: written once per server session (Job.NoteRefusedBuild).
         public bool UpdateWarningLogged;
-        private bool speedTableTried;
+        private int speedTableTries;
+        private int speedTableNextFrame;
+        private const int SpeedTableMaxTries = 6;
+        private const int SpeedTableRetryFrames = 600;
 
         // Idle M&Ms whose start state is worked out on the next tick. Ownership events may come off the game thread.
         private List<Logic> pendingChecks = new List<Logic>();
@@ -122,11 +125,15 @@ namespace AutoRepair
             {
                 if (MyAPIGateway.Session.IsServer)
                 {
-                    // Once, after every mod's BeforeStart; if Ship Core can't answer yet, its first answer checks instead.
-                    if (!speedTableTried)
+                    // Any real line, slow or not, gets the typo check; retried for a minute while Ship Core can't answer yet.
+                    if (speedTableTries < SpeedTableMaxTries && !ShipCore.TableChecked &&
+                        MyAPIGateway.Session.GameplayFrameCounter >= speedTableNextFrame)
                     {
-                        speedTableTried = true;
-                        if (config.RepairSpeedsActive && ShipCore.Available)
+                        speedTableTries++;
+                        speedTableNextFrame = MyAPIGateway.Session.GameplayFrameCounter + SpeedTableRetryFrames;
+                        if (config.TableCores.Count == 0 || !ShipCore.Available)
+                            speedTableTries = SpeedTableMaxTries;
+                        else
                             ShipCore.TableChecked = config.CheckRepairSpeedCores();
                     }
                     RunStartChecks();

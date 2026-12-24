@@ -680,7 +680,8 @@ namespace AutoRepair
             }
             else
             {
-                if (myActiveBlock.IsValid())
+                // Boost only shortens build time, so a damaged-only repair (slowed or not) doesn't spend it.
+                if (myActiveBlock.IsValid() && !IsDamagedOnly(myActiveBlock))
                     settings.TokenTimer--;
 
                 if (!IsBoosted)
