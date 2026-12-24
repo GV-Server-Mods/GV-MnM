@@ -65,9 +65,10 @@ namespace AutoRepair
                 return;
             }
 
+            // The game can ask for the controls before the terminal screen is current, so this first ping skips the screen check.
             current = block;
             viewPingTicks = 0;
-            PingViewedBlock();
+            PingBlock(block);
 
             if (tokenLabel != null)
             {

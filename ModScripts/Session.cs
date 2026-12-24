@@ -249,10 +249,15 @@ namespace AutoRepair
                 return;
             }
 
+            PingBlock(current);
+        }
+
+        private void PingBlock(IMyTerminalBlock block)
+        {
             if (MyAPIGateway.Session.IsServer)
-                GetLogic(current)?.RefreshIdle();
+                GetLogic(block)?.RefreshIdle();
             else
-                Comms.SendControlPanelUpdate(current.EntityId);
+                Comms.SendControlPanelUpdate(block.EntityId);
         }
 
         private static Logic GetLogic(IMyTerminalBlock block)
