@@ -502,7 +502,8 @@ namespace AutoRepair
 
             if (newBlueprint)
             {
-                MyLog.Default.WriteLineAndConsole($"M&M job on '{Projector.CubeGrid.CustomName}' has a new blueprint, collecting again: built {myBuiltCount}, repaired {myRepairedCount}, dropped {myFailedBuilds + myFailedRepairs} so far");
+                if (Session.Instance.config.LogJobs)
+                    MyLog.Default.WriteLineAndConsole($"M&M job on '{Projector.CubeGrid.CustomName}' has a new blueprint, collecting again: built {myBuiltCount}, repaired {myRepairedCount}, dropped {myFailedBuilds + myFailedRepairs} so far");
                 myFailedBuilds = 0;
                 myFailedRepairs = 0;
                 myOverLimitBuilds = 0;
@@ -626,7 +627,8 @@ namespace AutoRepair
                 myWaitSorted.Add(pair);
             myWaitSorted.SortNoAlloc((a, b) => b.Value.CompareTo(a.Value));
 
-            // The panel line stays short; the cargo and block figures go to the log, one line per change.
+            // The panel line stays short; with Log_Jobs on, the cargo and block figures go to the log, one line per change.
+            bool log = Session.Instance.config.LogJobs;
             string stillNeed = blocks == 1 ? "the block still needs" : "the blocks left still need";
             myWaitBuilder.Clear();
             myWaitLogBuilder.Clear();
@@ -647,6 +649,8 @@ namespace AutoRepair
                 else if (i < shown)
                     myWaitBuilder.Append("\n   Also short: ").Append(name).Append(" x").Append(shortBy);
 
+                if (!log)
+                    continue;
                 if (i > 0)
                     myWaitLogBuilder.Append("; ");
                 myWaitLogBuilder.Append("short ").Append(shortBy).Append(' ').Append(name)
@@ -658,6 +662,8 @@ namespace AutoRepair
                 myWaitBuilder.Append("\n   Short of ").Append(more).Append(more == 1 ? " more component" : " more components");
             }
             myWaitSummary = myWaitBuilder.ToString();
+            if (!log)
+                return;
 
             string logText = myWaitLogBuilder.ToString();
             if (logText != myWaitLogged)
@@ -970,6 +976,9 @@ namespace AutoRepair
         // One short line per job instead of a stack trace per block.
         private void LogJobEnd()
         {
+            if (!Session.Instance.config.LogJobs)
+                return;
+
             string problem = myLastProblem == FailReasonType.None ? "" : $", last problem {myLastProblem}";
             MyLog.Default.WriteLineAndConsole($"M&M job on '{Projector.CubeGrid.CustomName}' ended {results}: built {myBuiltCount}, repaired {myRepairedCount}, dropped {myFailedBuilds + myFailedRepairs}, over a limit {myOverLimitBuilds}{problem}");
         }

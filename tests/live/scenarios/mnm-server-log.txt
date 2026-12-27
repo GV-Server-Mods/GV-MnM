@@ -1,0 +1,46 @@
+# GVK-Settings#958: the server log stays quiet by default. setk.ini makes any "M&M job on" line an error, so a job that
+# logs one fails the run unless throws names it. Log_Jobs true in Config.xml brings the waiting and job-end lines back.
+# The armor block is a construction site welded from the untagged second container, so its repair needs steel from the
+# tagged one: the job waits, then finishes when the steel arrives.
+
+# No Config.xml: the M&M writes Log_Jobs false, and a job that waits and completes logs no job line.
+clear
+wrote Config.xml <Log_Jobs>false</Log_Jobs>
+set world GameMode=Survival WelderSpeedMultiplier=0.25
+set player dmgmod=0 helmet=true oxygen=1 energy=1
+build m LargeBlockBatteryBlock@0,0,0 MnMLarge@1,0,0 LargeBlockSmallContainer@2,0,0 LargeBlockSmallContainer@3,0,0 LargeBlockArmorBlock@4,0,0 owner=player at=space ship pin noplate
+until m/Battery working=true within=5
+wait 2
+set m/LargeBlockSmallContainer[0] name="Box [mnm]"
+set m/MnMLarge AllowRepairs=true
+expect m/MnMLarge detail~"Ready To Start" within=5
+construct m/LargeBlockArmorBlock[0] site
+set m/LargeBlockSmallContainer[1] item:Component/SteelPlate=10
+construct m/LargeBlockArmorBlock[0] weld inv=m/LargeBlockSmallContainer[1]
+set m/MnMLarge MnMJob=true
+until m/MnMLarge detail~"Waiting:" within=20
+set m/LargeBlockSmallContainer[0] item:Component/SteelPlate=300
+until m/MnMLarge detail~"Job Result:Completed" within=60
+
+# Log_Jobs on, in any case: one line when the wait starts and one when the job ends.
+put Config.xml "<Config><Log_Jobs>True</Log_Jobs></Config>"
+reload
+wrote Config.xml <Log_Jobs>true</Log_Jobs>
+clear
+set world GameMode=Survival WelderSpeedMultiplier=0.25
+set player dmgmod=0 helmet=true oxygen=1 energy=1
+build m LargeBlockBatteryBlock@0,0,0 MnMLarge@1,0,0 LargeBlockSmallContainer@2,0,0 LargeBlockSmallContainer@3,0,0 LargeBlockArmorBlock@4,0,0 owner=player at=space ship pin noplate
+until m/Battery working=true within=5
+wait 2
+set m/LargeBlockSmallContainer[0] name="Box [mnm]"
+set m/MnMLarge AllowRepairs=true
+expect m/MnMLarge detail~"Ready To Start" within=5
+construct m/LargeBlockArmorBlock[0] site
+set m/LargeBlockSmallContainer[1] item:Component/SteelPlate=10
+construct m/LargeBlockArmorBlock[0] weld inv=m/LargeBlockSmallContainer[1]
+set m/MnMLarge MnMJob=true
+until m/MnMLarge detail~"Waiting:" within=20
+throws waiting for components: short 15
+set m/LargeBlockSmallContainer[0] item:Component/SteelPlate=300
+until m/MnMLarge detail~"Job Result:Completed" within=60
+throws ended Completed: built 0, repaired 1
