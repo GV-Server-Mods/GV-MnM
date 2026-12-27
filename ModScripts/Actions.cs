@@ -9,14 +9,19 @@ using VRage.Utils;
 
 namespace AutoRepair
 {
-    // Toolbar actions, made at session start (a server has no terminal to make them in); each does what its terminal control does.
+    // Toolbar actions, made by the first M&M block on each machine; each does what its terminal control does.
     public partial class Session
     {
         private const string ActionIconDir = "Textures\\GUI\\Icons\\Actions\\";
         private List<IMyTerminalAction> ownActions = new List<IMyTerminalAction>();
+        private bool actionsInit;
 
-        private void CreateActions()
+        // Made before any projector loads, the list would stop the game adding every vanilla projector control (MySpaceProjector.CreateTerminalControls).
+        public void InitActions()
         {
+            if (actionsInit)
+                return;
+            actionsInit = true;
             var activate = NewAction("MnM_Activate", "MnM Start", "Start");
             activate.Action = block => RunAction(() => ActivateAutoRepair(block, 0));
 

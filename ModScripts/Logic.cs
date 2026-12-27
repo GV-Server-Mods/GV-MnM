@@ -158,6 +158,7 @@ namespace AutoRepair
             gameThreadId = Environment.CurrentManagedThreadId;
             myInventoryHelper.Owner = Projector;
             myLastUpdate100Frame = MyAPIGateway.Session.GameplayFrameCounter;
+            Session.Instance.InitActions();
 
             if (Projector.CubeGrid?.Physics == null)
                 return;
