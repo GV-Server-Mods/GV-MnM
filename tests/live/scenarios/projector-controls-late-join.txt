@@ -1,0 +1,13 @@
+# dedicated server
+# A player who joins with no projector loaded keeps every vanilla projector control, on plain projectors and on the M&M.
+# Before the fix the M&M made its toolbar actions at session start, which made the game's projector control list empty,
+# so the first projector the player loaded skipped Blueprint, Remove, offsets and the rest (MySpaceProjector.CreateTerminalControls).
+clear
+client wait 2
+build g LargeBlockBatteryBlock@0,0,0 LargeProjector@1,0,0 MnMLarge@2,0,0 noplate at=here+0,-3,10
+move client g+0,3,3
+client until g/MnMLarge exists within=10
+client expect g/LargeProjector controls~Blueprint controls~Remove controls~RotX controls~KeepProjection
+client expect g/MnMLarge controls~Blueprint controls~Remove controls~RotX actions.all~MnM_Activate
+expect g/LargeProjector controls~Blueprint
+expect g/MnMLarge actions.all~MnM_Activate

@@ -100,7 +100,6 @@ namespace AutoRepair
         {
             Instance = this;
             MyAPIGateway.Multiplayer.RegisterSecureMessageHandler(6200, Comms.MessageHandler);
-            CreateActions();
             HookAdminChat();
 
             if (MyAPIGateway.Session.IsServer)

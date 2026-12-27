@@ -1,0 +1,14 @@
+# Single player: a world that loads with no projector keeps every vanilla projector control on the first one built, and a
+# reload keeps them and the M&M's toolbar actions (see projector-controls-late-join for a joined player).
+clear
+save
+reload
+build g LargeBlockBatteryBlock@0,0,0 LargeProjector@1,0,0 MnMLarge@2,0,0 noplate at=here+0,-3,10
+until g/MnMLarge exists within=5
+expect g/LargeProjector controls~Blueprint controls~Remove controls~RotX controls~KeepProjection
+expect g/MnMLarge controls~Blueprint controls~RotX actions.all~MnM_Activate actions.all~MnM_AllowRepairs_On
+save
+reload
+until g/MnMLarge exists within=5
+expect g/LargeProjector controls~Blueprint controls~Remove controls~RotX
+expect g/MnMLarge controls~Blueprint actions.all~MnM_Activate actions.all~MnM_AllowBuilding_Off
