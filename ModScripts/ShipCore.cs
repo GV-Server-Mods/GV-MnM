@@ -1,7 +1,9 @@
 ﻿using ProtoBuf;
 using Sandbox.ModAPI;
 using System;
+using System.Collections.Generic;
 using VRage;
+using VRage.Game.ModAPI;
 using VRage.Utils;
 
 namespace AutoRepair
@@ -13,7 +15,8 @@ namespace AutoRepair
         [ProtoMember(1)] public string SubtypeId;
     }
 
-    // Asks the Ship Core Framework (Workshop 3552595651) which class a grid is, for Repair_Speeds; server only.
+    // Asks the Ship Core Framework (Workshop 3552595651) which class a grid is, for Repair_Speeds, and which blocks are
+    // cores, for the queue order; server only.
     public static class ShipCore
     {
         private const long ServerApiId = 3217652398L;
@@ -26,6 +29,8 @@ namespace AutoRepair
         private static Func<object, object> ourGetGridCore;
         private static Func<object, object> ourGetCoreBySubtype;
         private static bool ourErrorLogged;
+        // Each subtype is asked about once, because every answer copies a whole class.
+        private static readonly Dictionary<string, bool> ourCoreSubtypes = new Dictionary<string, bool>();
 
         public static bool Available { get { return ourGetGridCore != null; } }
         // The table's Core names have been checked against Ship Core's classes (Config.CheckRepairSpeedCores).
@@ -44,6 +49,7 @@ namespace AutoRepair
             ourGetCoreBySubtype = null;
             ourErrorLogged = false;
             TableChecked = false;
+            ourCoreSubtypes.Clear();
         }
 
         private static void OnApi(object payload)
@@ -57,7 +63,7 @@ namespace AutoRepair
                 int major = (api.Item1 >> 8) & 0xFF;
                 if (major != ApiMajor)
                 {
-                    MyLog.Default.WriteLineAndConsole($"M&M: Ship Core API {major}.{api.Item1 & 0xFF} is not version {ApiMajor}; Repair_Speeds is off");
+                    MyLog.Default.WriteLineAndConsole($"M&M: Ship Core API {major}.{api.Item1 & 0xFF} is not version {ApiMajor}; Repair_Speeds and core order are off");
                     return;
                 }
 
@@ -66,7 +72,7 @@ namespace AutoRepair
             }
             catch (Exception ex)
             {
-                MyLog.Default.WriteLineAndConsole($"M&M: Ship Core API not usable, Repair_Speeds is off: {ex.Message}");
+                MyLog.Default.WriteLineAndConsole($"M&M: Ship Core API not usable, Repair_Speeds and core order are off: {ex.Message}");
                 ourGetGridCore = null;
             }
         }
@@ -92,6 +98,24 @@ namespace AutoRepair
             return found.SubtypeId == subtype;
         }
 
+        // Ship Core's own test: a block with an on/off switch whose subtype is a core's.
+        public static bool IsCore(IMySlimBlock aBlock)
+        {
+            if (!(aBlock.FatBlock is Sandbox.ModAPI.IMyFunctionalBlock))
+                return false;
+
+            string subtype = aBlock.BlockDefinition.Id.SubtypeName;
+            bool core;
+            if (ourCoreSubtypes.TryGetValue(subtype, out core))
+                return core;
+
+            bool? known = IsKnownCore(subtype);
+            if (known == null)
+                return false;
+            ourCoreSubtypes[subtype] = known.Value;
+            return known.Value;
+        }
+
         private static ShipCoreClass Ask(Func<object, object> method, object argument)
         {
             if (method == null)
@@ -114,7 +138,7 @@ namespace AutoRepair
                 if (!ourErrorLogged)
                 {
                     ourErrorLogged = true;
-                    MyLog.Default.WriteLineAndConsole($"M&M: Ship Core query failed, using normal repair speed: {ex.Message}");
+                    MyLog.Default.WriteLineAndConsole($"M&M: Ship Core query failed: {ex.Message}");
                 }
                 return null;
             }
