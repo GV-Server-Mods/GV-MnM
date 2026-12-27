@@ -324,25 +324,53 @@ namespace AutoRepair
             public override int GetHashCode() { return Cell.GetHashCode() * 31 + Grid; }
         }
 
-        private const int GroupArmor = 3;
+        // The queue's groups, in order: cores and beacons, respawn blocks, blocks that steer the ship, power with thrusters
+        // and weapons, every other functional block, armor.
+        private const int GroupCore = 0;
+        private const int GroupArmor = 5;
         private static readonly MyObjectBuilderType ourSurvivalKit = typeof(MyObjectBuilder_SurvivalKit);
         private static readonly MyObjectBuilderType ourMedicalRoom = typeof(MyObjectBuilder_MedicalRoom);
         private static readonly MyObjectBuilderType ourCryoChamber = typeof(MyObjectBuilder_CryoChamber);
 
-        // Armor ground low gets a plain MyCubeBlock as its FatBlock, so that counts as armor.
-        private static int ImportanceGroup(IMySlimBlock aBlock)
+        // Core subtypes already standing on the construct.
+        private List<string> myStandingCores = new List<string>();
+
+        // Cores lead because a Ship Core grid without one deletes new blocks over its limits and switches its projectors
+        // off. It does the same to a second core type, so that one keeps its ordinary place.
+        private bool IsLeadingCore(IMySlimBlock aBlock)
         {
-            // First, because a cryo chamber is a ship controller too.
+            if (!ShipCore.IsCore(aBlock))
+                return aBlock.FatBlock is IMyBeacon;
+
+            foreach (var standing in myStandingCores)
+            {
+                if (standing != aBlock.BlockDefinition.Id.SubtypeName)
+                    return false;
+            }
+            return true;
+        }
+
+        // Armor ground low gets a plain MyCubeBlock as its FatBlock, so that counts as armor.
+        private int ImportanceGroup(IMySlimBlock aBlock)
+        {
+            if (IsLeadingCore(aBlock))
+                return GroupCore;
+
+            // Before the controllers, because a cryo chamber is a ship controller too.
             MyObjectBuilderType type = aBlock.BlockDefinition.Id.TypeId;
             if (type == ourSurvivalKit || type == ourMedicalRoom || type == ourCryoChamber)
-                return 0;
+                return 1;
 
             IMyCubeBlock fat = aBlock.FatBlock;
             if (fat == null || fat.GetType() == typeof(MyCubeBlock))
                 return GroupArmor;
-            if (fat is IMyPowerProducer || fat is IMyThrust || fat is IMyUserControllableGun || fat is IMyShipController)
-                return 1;
-            return 2;
+            // Passenger seats and desks are ship controllers that can't steer.
+            var controller = fat as IMyShipController;
+            if (controller != null && controller.CanControlShip)
+                return 2;
+            if (fat is IMyPowerProducer || fat is IMyThrust || fat is IMyUserControllableGun || controller != null)
+                return 3;
+            return 4;
         }
 
         private static int CompareRepairOrder(BlockToConstruct a, BlockToConstruct b)
@@ -466,8 +494,8 @@ namespace AutoRepair
         // whole grid: copying a grid's block list is the only step that touches every block at once.
         private enum CollectStage { Done, Repairs, Builds, MapCells, Seeds, Frontier, Walk, Rest, Queue, Emit }
         private CollectStage myStage = CollectStage.Done;
-        // Builds that can start now and are not armor, by importance group, and the rest, wait here until Emit queues them.
-        private List<BlockToConstruct>[] myPlaceableNow = { new List<BlockToConstruct>(), new List<BlockToConstruct>(), new List<BlockToConstruct>() };
+        // Cores, and builds that can start now and are not armor, by importance group; the rest wait apart until Emit.
+        private List<BlockToConstruct>[] myPlaceableNow = Enumerable.Range(0, GroupArmor).Select(group => new List<BlockToConstruct>()).ToArray();
         private List<BlockToConstruct> myOtherBuilds = new List<BlockToConstruct>();
         private int myEmitGroup;
         private int myRepairPos;
@@ -498,14 +526,20 @@ namespace AutoRepair
             myDlcOwner = 0;
             myIndex = 0;
 
-            if (IsRepairing)
+            myStandingCores.Clear();
+            myCubeGridsScratchpad.Clear();
+            MyAPIGateway.GridGroups.GetGroup(Projector.CubeGrid, GridLinkTypeEnum.Mechanical, myCubeGridsScratchpad);
+            foreach (var grid in myCubeGridsScratchpad)
             {
-                myCubeGridsScratchpad.Clear();
-                MyAPIGateway.GridGroups.GetGroup(Projector.CubeGrid, GridLinkTypeEnum.Mechanical, myCubeGridsScratchpad);
-                foreach (var grid in myCubeGridsScratchpad)
+                if (IsRepairing)
                     grid.GetBlocks(myScanBlocks);
-                myCubeGridsScratchpad.Clear();
+                foreach (var fat in grid.GetFatBlocks<Sandbox.ModAPI.IMyFunctionalBlock>())
+                {
+                    if (ShipCore.IsCore(fat.SlimBlock))
+                        myStandingCores.Add(fat.BlockDefinition.SubtypeId);
+                }
             }
+            myCubeGridsScratchpad.Clear();
             if (IsBuilding)
             {
                 Reader.ListCells(Projector, myCells);
@@ -648,7 +682,10 @@ namespace AutoRepair
                             if ((myOverLimit.Count != 0 && myOverLimit.Contains(KeyOf(build))) || IsMissingDlc(build))
                                 continue;
 
-                            int group = build.myTouchesBuilt ? ImportanceGroup(build.myBlock) : GroupArmor;
+                            int group = ImportanceGroup(build.myBlock);
+                            // A core keeps its place before it can start: the search passes over it and looks again within seconds.
+                            if (group != GroupCore && !build.myTouchesBuilt)
+                                group = GroupArmor;
                             (group < GroupArmor ? myPlaceableNow[group] : myOtherBuilds).Add(build);
                         }
                         if (myIndex < myWalkOrder.Count)
