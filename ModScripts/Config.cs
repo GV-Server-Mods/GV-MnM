@@ -27,6 +27,7 @@ namespace AutoRepair
         [XmlElement("One_Active_Mnm_Per_Construct")] public string OneActivePerConstruct;
         [XmlElement("Combat_Lockout_Seconds")] public string CombatLockout;
         [XmlElement("Job_Cooldown_Seconds")] public string JobCooldown;
+        [XmlElement("Log_Jobs")] public string LogJobs;
         // An array, not a List: XmlSerializer leaves an absent array null but makes an absent List empty.
         [XmlArray("Repair_Speeds")] [XmlArrayItem("Class")] public RepairSpeedLine[] RepairSpeeds;
     }
@@ -63,6 +64,8 @@ namespace AutoRepair
         [ProtoMember(13)] [XmlElement("Combat_Lockout_Seconds")] public int combatLockoutSeconds = 60;
         // How long after a job ends before its construct may Activate again; 0 is none.
         [ProtoMember(14)] [XmlElement("Job_Cooldown_Seconds")] public float jobCooldownSeconds = 0f;
+        // Server only: routine job lines in the server log, off so it isn't flooded. true or false text, like Notify_Owner.
+        [ProtoIgnore] [XmlElement("Log_Jobs")] public string logJobs = "false";
         // Server only. XmlSerializer drops XML comments, so the example is a line M&M skips by name.
         [ProtoIgnore] [XmlArray("Repair_Speeds")] [XmlArrayItem("Class")]
         public List<RepairSpeedLine> repairSpeeds = new List<RepairSpeedLine> { new RepairSpeedLine { Core = ExampleCore, Speed = "1" } };
@@ -75,6 +78,7 @@ namespace AutoRepair
 
         [ProtoIgnore] [XmlIgnore] public bool NotifyOwner { get { return notifyOwner != "false"; } }
         [ProtoIgnore] [XmlIgnore] public bool OneActivePerConstruct { get { return oneActivePerConstruct != "false"; } }
+        [ProtoIgnore] [XmlIgnore] public bool LogJobs { get { return logJobs == "true"; } }
 
         // Build_Mode as read; Clamp leaves buildMode one of the enum's names.
         [ProtoIgnore] [XmlIgnore] public BuildMode Mode
@@ -184,6 +188,8 @@ namespace AutoRepair
                 r => r.CombatLockout, c => c.combatLockoutSeconds, (c, v) => c.combatLockoutSeconds = v),
             FloatField("Job_Cooldown_Seconds", 0f, 86400f, 0f,
                 r => r.JobCooldown, c => c.jobCooldownSeconds, (c, v) => c.jobCooldownSeconds = v),
+            ChoiceField("Log_Jobs", "false", new[] { "true", "false" },
+                r => r.LogJobs, c => c.logJobs, (c, v) => c.logJobs = v),
         };
 
         public Config()
