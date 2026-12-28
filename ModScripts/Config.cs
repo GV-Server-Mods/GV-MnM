@@ -443,7 +443,7 @@ namespace AutoRepair
                 }
             }
 
-            Session.Instance.SetToken(config.boostItem, true);
+            MnMSession.Instance.SetToken(config.boostItem, true);
             return config;
         }
     }

@@ -68,7 +68,7 @@ namespace AutoRepair
         {
             get
             {
-                var config = Session.Instance?.config;
+                var config = MnMSession.Instance?.config;
                 return config == null ? BuildMode.Auto : config.Mode;
             }
         }

@@ -8,7 +8,7 @@ namespace AutoRepair
     // The M&M's info text: written on the server once a second and sent to the players who have its terminal open.
     public partial class Logic
     {
-        // Players with this terminal open, by Steam id, and the frame of their last ping (Session.PingViewedBlock).
+        // Players with this terminal open, by Steam id, and the frame of their last ping (MnMSession.PingViewedBlock).
         private Dictionary<ulong, int> myViewers = new Dictionary<ulong, int>();
         private List<ulong> myViewerScratch = new List<ulong>();
         private const int ViewerTimeoutFrames = 180;
@@ -40,7 +40,7 @@ namespace AutoRepair
                 myDetailInfo = value;
                 Projector.RefreshCustomInfo();
                 if (!isDedicated)
-                    Session.RefreshControls(Projector);
+                    MnMSession.RefreshControls(Projector);
                 SendDetailToViewers();
             }
         }
@@ -67,7 +67,7 @@ namespace AutoRepair
             }
             else if (settings.Activated && myJob.IsPaused)
             {
-                int left = Math.Max(0, Session.Instance.config.waitForComponents - myJob.myPauseSeconds);
+                int left = Math.Max(0, MnMSession.Instance.config.waitForComponents - myJob.myPauseSeconds);
                 myDetailBuilder.AppendLine("Status: Paused: projector not working");
                 myDetailBuilder.AppendLine($"   Stops in {TimeSpan.FromSeconds(left)} unless it works again");
                 status = "Paused: projector not working";
@@ -96,7 +96,7 @@ namespace AutoRepair
                 string waiting = null;
                 if (myWaitSeconds >= 0)
                 {
-                    int left = Math.Max(0, Session.Instance.config.waitForComponents - myWaitSeconds);
+                    int left = Math.Max(0, MnMSession.Instance.config.waitForComponents - myWaitSeconds);
                     myDetailBuilder.AppendLine(string.IsNullOrEmpty(myWaitSummary) ? "Waiting for components" : $"Waiting: {myWaitSummary}");
                     myDetailBuilder.AppendLine($"   Stops in {TimeSpan.FromSeconds(left)} unless it arrives");
                     waiting = myJob.myWaitNeed != null ? $"Waiting for {myJob.myWaitNeed}" : "Waiting for components";
@@ -144,7 +144,7 @@ namespace AutoRepair
                     : "Building needs the Multigrid Projector plugin.");
 
             bool failed = myFailedBuilds + myFailedRepairs > 0;
-            string tag = Session.Instance.config.containerTag;
+            string tag = MnMSession.Instance.config.containerTag;
             string result = null;
             if (results == RepairErrors.No_Containers)
                 result = string.IsNullOrEmpty(tag)

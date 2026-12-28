@@ -199,7 +199,7 @@ namespace AutoRepair
                 return;
 
             float time = GetBlockBuildTime(aBlock.myBlock, aBlock.myConstructType);
-            int perSecond = aBlock.myConstructType == ConstructType.Repair ? Logic.DamagedPerSecond : Session.Instance.config.zeroTimeBlocksPerPass;
+            int perSecond = aBlock.myConstructType == ConstructType.Repair ? Logic.DamagedPerSecond : MnMSession.Instance.config.zeroTimeBlocksPerPass;
             aBlock.myEstimate = time > 0f ? time : 1f / perSecond;
         }
 
@@ -403,10 +403,10 @@ namespace AutoRepair
                 return 0;
 
             float assembleTime = cubeDef.MaxIntegrity / cubeDef.IntegrityPointsPerSec;
-            assembleTime = (assembleTime / aWelderSpeed) * Session.Instance.config.baseAmount;
+            assembleTime = (assembleTime / aWelderSpeed) * MnMSession.Instance.config.baseAmount;
 
             if (isBoosted)
-                assembleTime = assembleTime / Session.Instance.config.boostAmount;
+                assembleTime = assembleTime / MnMSession.Instance.config.boostAmount;
 
             return assembleTime;
         }

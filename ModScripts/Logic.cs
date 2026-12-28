@@ -74,14 +74,14 @@ namespace AutoRepair
 
         public InventoryHelper myInventoryHelper = new InventoryHelper();
 
-        // Ownership is worked out again only after OnBlockOwnershipChanged, a faction change (Session) or Activate.
+        // Ownership is worked out again only after OnBlockOwnershipChanged, a faction change (MnMSession) or Activate.
         public static int OurFactionChanges;
         private IMyCubeGrid myOwnershipGrid;
         private bool myOwnershipDirty = true;
         private int myFactionChangesSeen;
         private RepairErrors myOwnershipResult;
 
-        // The job (Job.cs); its block list is reached here too (Session's Check Missing Comps).
+        // The job (Job.cs); its block list is reached here too (MnMSession's Check Missing Comps).
         private readonly Job myJob;
         public IBlockSource myBlockSource { get { return myJob.myBlockSource; } set { myJob.myBlockSource = value; } }
 
@@ -102,7 +102,7 @@ namespace AutoRepair
 
 
 
-        // Server: set by the session while this M&M is in its loop (Session.AddWorking).
+        // Server: set by the session while this M&M is in its loop (MnMSession.AddWorking).
         public bool InLoop;
         public int LoopTick;
         // Server: a job runs (Activated). Only then does the M&M have a 100-tick update and a place in the loop.
@@ -118,7 +118,7 @@ namespace AutoRepair
         {
             get
             {
-                int perPass = Session.Instance.config.zeroTimeBlocksPerPass;
+                int perPass = MnMSession.Instance.config.zeroTimeBlocksPerPass;
                 return RepairSpeed >= 1f ? perPass : Math.Max(1, (int)(perPass * RepairSpeed + 0.5f));
             }
         }
@@ -126,7 +126,7 @@ namespace AutoRepair
         // Asks Ship Core at most every 5 s. No answer keeps the last speed; no Ship Core or no slow class means normal.
         private void RefreshRepairSpeed()
         {
-            Config config = Session.Instance.config;
+            Config config = MnMSession.Instance.config;
             if (!config.RepairSpeedsActive || !ShipCore.Available)
             {
                 RepairSpeed = 1f;
@@ -158,13 +158,13 @@ namespace AutoRepair
             gameThreadId = Environment.CurrentManagedThreadId;
             myInventoryHelper.Owner = Projector;
             myLastUpdate100Frame = MyAPIGateway.Session.GameplayFrameCounter;
-            Session.Instance.InitActions();
+            MnMSession.Instance.InitActions();
 
             if (Projector.CubeGrid?.Physics == null)
                 return;
 
             Projector.AppendingCustomInfo += CustomInfo;
-            Session.Instance.InitControls();
+            MnMSession.Instance.InitControls();
             WelderSpeed = MyAPIGateway.Session.WelderSpeedMultiplier;
 
             if (isServer)
@@ -172,11 +172,11 @@ namespace AutoRepair
                 Projector.IsWorkingChanged += CheckIsWorking;
                 settings = LoadSettings();
                 UpdateJobRunning();
-                Session.Instance.QueueStartCheck(this);
+                MnMSession.Instance.QueueStartCheck(this);
             }
             else
             {
-                // Opening the terminal asks again (Session.CreateControls), so a client needs no update of its own.
+                // Opening the terminal asks again (MnMSession.CreateControls), so a client needs no update of its own.
                 Comms.RequestSettings(Projector.EntityId);
                 if (StartStateSync != null)
                     StartStateSync.ValueChanged += OnStartStateChanged;
@@ -196,12 +196,12 @@ namespace AutoRepair
                 myLastUpdate100Frame = MyAPIGateway.Session.GameplayFrameCounter;
                 mySpeedCheckedFrame = myLastUpdate100Frame - SpeedCheckFrames;
                 NeedsUpdate |= MyEntityUpdateEnum.EACH_100TH_FRAME;
-                Session.Instance.AddWorking(this);
+                MnMSession.Instance.AddWorking(this);
             }
             else
             {
                 NeedsUpdate &= ~MyEntityUpdateEnum.EACH_100TH_FRAME;
-                Session.Instance.StartCooldown(this);
+                MnMSession.Instance.StartCooldown(this);
             }
         }
 
@@ -212,7 +212,7 @@ namespace AutoRepair
             SaveNow();
             UpdateJobRunning();
             if (!IsJobRunning)
-                Session.Instance.QueueStartCheck(this);
+                MnMSession.Instance.QueueStartCheck(this);
         }
 
         // Server: an idle M&M works out whether it may start only when someone looks or something changed, never on a timer.
@@ -238,7 +238,7 @@ namespace AutoRepair
 
         private void OnStartStateChanged(MySync<int, SyncDirection.FromServer> sync)
         {
-            Session.RefreshControls(Projector);
+            MnMSession.RefreshControls(Projector);
         }
 
         // Whether this machine's Activate button is enabled. The server checks again when the press arrives.
@@ -276,7 +276,7 @@ namespace AutoRepair
                     return;
                 }
 
-                int lockout = Session.Instance.LockoutSecondsLeft(Projector.CubeGrid);
+                int lockout = MnMSession.Instance.LockoutSecondsLeft(Projector.CubeGrid);
                 if (lockout > 0)
                 {
                     myJob.LockOut(lockout);
@@ -496,7 +496,7 @@ namespace AutoRepair
             if (identity == 0 || !Projector.HasPlayerAccess(identity))
                 return;
 
-            var session = Session.Instance;
+            var session = MnMSession.Instance;
             if (session == null || !session.boostAvailable)
             {
                 Comms.NotifyPlayer(steamId, "Boost is not set up on this server", false);
@@ -574,7 +574,7 @@ namespace AutoRepair
                 return false;
             }
 
-            if (Session.Instance.config.built <= 0)
+            if (MnMSession.Instance.config.built <= 0)
                 return true;
 
             // A client can't tell whether the server has MGP, so with repairs on it lets Activate through;
@@ -586,7 +586,7 @@ namespace AutoRepair
                 return false;
 
             float projectionRatio = (float)(Projector.TotalBlocks - Projector.RemainingBlocks) / Projector.TotalBlocks;
-            if (projectionRatio < Session.Instance.config.built)
+            if (projectionRatio < MnMSession.Instance.config.built)
             {
                 results = RepairErrors.Not_Enough_Completed_Blocks;
                 return false;
@@ -597,7 +597,7 @@ namespace AutoRepair
                 return false;
 
 
-            if (Session.Instance.config.built == 0.0f)
+            if (MnMSession.Instance.config.built == 0.0f)
                 return true;
             else
             {
@@ -614,7 +614,7 @@ namespace AutoRepair
                 }
 
                 myBuiltRatio = (float)built / Projector.TotalBlocks;
-                if (myBuiltRatio >= Session.Instance.config.built)
+                if (myBuiltRatio >= MnMSession.Instance.config.built)
                     return true;
 
                 results = RepairErrors.Not_Enough_Completed_Blocks;
@@ -659,7 +659,7 @@ namespace AutoRepair
         {
             myOwnershipDirty = true;
             if (!IsJobRunning)
-                Session.Instance?.QueueStartCheck(this);
+                MnMSession.Instance?.QueueStartCheck(this);
         }
 
         private RepairErrors WorkOutOwnership(IMyCubeGrid grid)
@@ -703,7 +703,7 @@ namespace AutoRepair
 
             if (!IsJobRunning)
             {
-                Session.Instance?.QueueStartCheck(this);
+                MnMSession.Instance?.QueueStartCheck(this);
                 return;
             }
 

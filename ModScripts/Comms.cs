@@ -292,8 +292,8 @@ namespace AutoRepair
                 }
 
                 case DataType.RequestConfig:
-                    if (Session.Instance.config != null)
-                        SendConfig(Session.Instance.config, sender);
+                    if (MnMSession.Instance.config != null)
+                        SendConfig(MnMSession.Instance.config, sender);
                     return;
 
                 case DataType.UpdateControlPanel:
@@ -316,7 +316,7 @@ namespace AutoRepair
                 {
                     IMyEntity entity;
                     if (!MyAPIGateway.Entities.TryGetEntityById(packet.blockId, out entity)) return;
-                    Session.Instance.StartColorJob(entity as IMyProjector, sender);
+                    MnMSession.Instance.StartColorJob(entity as IMyProjector, sender);
                     return;
                 }
 
@@ -325,7 +325,7 @@ namespace AutoRepair
                     return;
 
                 case DataType.Admin:
-                    Session.Instance.RunAdminCommand(packet.text, sender);
+                    MnMSession.Instance.RunAdminCommand(packet.text, sender);
                     return;
             }
         }
@@ -341,7 +341,7 @@ namespace AutoRepair
                     var logic = GetLogic(packet.settings._blockId ?? 0);
                     if (logic == null || logic.settings == null) return;
                     logic.settings.ApplyFromServer(packet.settings);
-                    Session.RefreshControls(logic.Projector);
+                    MnMSession.RefreshControls(logic.Projector);
                     return;
                 }
 
@@ -350,7 +350,7 @@ namespace AutoRepair
                     var logic = GetLogic(packet.blockId);
                     if (logic == null || packet.settings == null) return;
                     logic.settings = packet.settings;
-                    Session.RefreshControls(logic.Projector);
+                    MnMSession.RefreshControls(logic.Projector);
                     return;
                 }
 
@@ -361,15 +361,15 @@ namespace AutoRepair
                     logic.myDetailInfo = packet.text;
                     logic.myStatusLine = packet.status;
                     logic.Projector.RefreshCustomInfo();
-                    Session.RefreshControls(logic.Projector);
+                    MnMSession.RefreshControls(logic.Projector);
                     return;
                 }
 
                 case DataType.SendConfig:
                     if (packet.config == null) return;
                     packet.config.Clamp();
-                    Session.Instance.config = packet.config;
-                    Session.Instance.SetToken(packet.config.boostItem);
+                    MnMSession.Instance.config = packet.config;
+                    MnMSession.Instance.SetToken(packet.config.boostItem);
                     return;
 
                 case DataType.Notify:

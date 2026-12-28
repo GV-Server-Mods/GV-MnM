@@ -154,7 +154,7 @@ namespace AutoRepair
             if (myWaitSeconds >= 0)
             {
                 myWaitSeconds++;
-                if (myWaitSeconds >= Session.Instance.config.waitForComponents)
+                if (myWaitSeconds >= MnMSession.Instance.config.waitForComponents)
                 {
                     EndJob(RepairErrors.Missing_Components);
                     return;
@@ -170,7 +170,7 @@ namespace AutoRepair
             }
 
             // This second's steps run on the ticks that follow, a few per tick, as the session's budget allows (RunSteps).
-            myStepsLeft = Session.Instance.config.zeroTimeBlocksPerPass;
+            myStepsLeft = MnMSession.Instance.config.zeroTimeBlocksPerPass;
             myStepsPerTick = (myStepsLeft + 59) / 60;
             myDamagedLeft = myLogic.DamagedPerSecond;
             SyncBuildTimer();
@@ -268,8 +268,8 @@ namespace AutoRepair
             return aBlock.myBuildTime <= 0f && aBlock.myBlockToConstruct.myConstructType == ConstructType.Repair;
         }
 
-        // /mnm pauses every job with one session flag (Session.AdminPaused).
-        public bool IsAdminPaused { get { return Session.Instance != null && Session.Instance.AdminPaused; } }
+        // /mnm pauses every job with one session flag (MnMSession.AdminPaused).
+        public bool IsAdminPaused { get { return MnMSession.Instance != null && MnMSession.Instance.AdminPaused; } }
 
         // Work spent a tick on average over the last second, for /mnm list.
         public float WorkPerTick { get; private set; }
@@ -309,7 +309,7 @@ namespace AutoRepair
             }
 
             // Nothing left can be done now (components short, or blocks hang off one that is): wait.
-            if (Session.Instance.config.waitForComponents <= 0)
+            if (MnMSession.Instance.config.waitForComponents <= 0)
             {
                 EndJob(RepairErrors.Missing_Components);
                 return false;
@@ -399,12 +399,12 @@ namespace AutoRepair
             if (myBuiltCount > 0 || MyAPIGateway.Session.SessionSettings.BlockLimitsEnabled != MyBlockLimitsEnabledEnum.NONE)
                 return;
 
-            if (++myUnexplainedRefusals < UpdateWarningRefusals || Session.Instance.UpdateWarningLogged)
+            if (++myUnexplainedRefusals < UpdateWarningRefusals || MnMSession.Instance.UpdateWarningLogged)
                 return;
 
-            Session.Instance.UpdateWarningLogged = true;
+            MnMSession.Instance.UpdateWarningLogged = true;
             string mgp = Logic.MGPAdapter.Available ? Logic.MGPAdapter.MgpAgent.Version : "none";
-            MyLog.Default.WriteLineAndConsole($"M&M WARNING: {myUnexplainedRefusals} builds refused in a row (game {MyAPIGateway.Session.Version}, Build_Mode {Session.Instance.config.buildMode}, MGP {mgp}). A game update may have changed building.");
+            MyLog.Default.WriteLineAndConsole($"M&M WARNING: {myUnexplainedRefusals} builds refused in a row (game {MyAPIGateway.Session.Version}, Build_Mode {MnMSession.Instance.config.buildMode}, MGP {mgp}). A game update may have changed building.");
         }
 
         public void Stop(RepairErrors reason)
@@ -452,7 +452,7 @@ namespace AutoRepair
         // One chat line to the projector's owner if they are online and Notify_Owner is on.
         private void TellOwner(string state)
         {
-            if (!Session.Instance.config.NotifyOwner)
+            if (!MnMSession.Instance.config.NotifyOwner)
                 return;
 
             ulong steamId = Comms.OnlineSteamId(Projector.OwnerId);
@@ -483,7 +483,7 @@ namespace AutoRepair
                 case RepairErrors.Speed_Must_Be_Under_2_m_s:
                     return "the grid moved faster than 2 m/s";
                 case RepairErrors.Projector_Not_Working:
-                    return $"the projector was not working for {TimeSpan.FromSeconds(Session.Instance.config.waitForComponents)}";
+                    return $"the projector was not working for {TimeSpan.FromSeconds(MnMSession.Instance.config.waitForComponents)}";
                 default:
                     return reason.ToString().Replace('_', ' ');
             }
@@ -502,7 +502,7 @@ namespace AutoRepair
 
             if (newBlueprint)
             {
-                if (Session.Instance.config.LogJobs)
+                if (MnMSession.Instance.config.LogJobs)
                     MyLog.Default.WriteLineAndConsole($"M&M job on '{Projector.CubeGrid.CustomName}' has a new blueprint, collecting again: built {myBuiltCount}, repaired {myRepairedCount}, dropped {myFailedBuilds + myFailedRepairs} so far");
                 myFailedBuilds = 0;
                 myFailedRepairs = 0;
@@ -560,7 +560,7 @@ namespace AutoRepair
                 return;
 
             myPauseSeconds++;
-            if (myPauseSeconds >= Session.Instance.config.waitForComponents)
+            if (myPauseSeconds >= MnMSession.Instance.config.waitForComponents)
                 Stop(RepairErrors.Projector_Not_Working);
         }
 
@@ -628,7 +628,7 @@ namespace AutoRepair
             myWaitSorted.SortNoAlloc((a, b) => b.Value.CompareTo(a.Value));
 
             // The panel line stays short; with Log_Jobs on, the cargo and block figures go to the log, one line per change.
-            bool log = Session.Instance.config.LogJobs;
+            bool log = MnMSession.Instance.config.LogJobs;
             string stillNeed = blocks == 1 ? "the block still needs" : "the blocks left still need";
             myWaitBuilder.Clear();
             myWaitLogBuilder.Clear();
@@ -681,7 +681,7 @@ namespace AutoRepair
                 {
                     IsBoosted = false;
                     if (myTimeLeft > 0)
-                        myTimeLeft *= Session.Instance.config.boostAmount;
+                        myTimeLeft *= MnMSession.Instance.config.boostAmount;
                 }
             }
             else
@@ -694,7 +694,7 @@ namespace AutoRepair
                 {
                     IsBoosted = true;
                     if (myTimeLeft > 0)
-                        myTimeLeft /= Session.Instance.config.boostAmount;
+                        myTimeLeft /= MnMSession.Instance.config.boostAmount;
                 }
             }
         }
@@ -976,7 +976,7 @@ namespace AutoRepair
         // One short line per job instead of a stack trace per block.
         private void LogJobEnd()
         {
-            if (!Session.Instance.config.LogJobs)
+            if (!MnMSession.Instance.config.LogJobs)
                 return;
 
             string problem = myLastProblem == FailReasonType.None ? "" : $", last problem {myLastProblem}";
