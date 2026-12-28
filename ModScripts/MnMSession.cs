@@ -17,9 +17,9 @@ using VRageMath;
 namespace AutoRepair
 {
     [MySessionComponentDescriptor(MyUpdateOrder.BeforeSimulation)]
-    public partial class Session : MySessionComponentBase
+    public partial class MnMSession : MySessionComponentBase
     {
-        public static Session Instance;
+        public static MnMSession Instance;
         private readonly string BlockSubtype = "MnM";
         public Config config;
         public string token;

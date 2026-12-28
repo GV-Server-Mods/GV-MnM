@@ -8,7 +8,7 @@ using VRage.Utils;
 namespace AutoRepair
 {
     // /mnm for admins: typed on a client, run on the server, answered to that player only.
-    public partial class Session
+    public partial class MnMSession
     {
         private const string AdminCommand = "/mnm";
         private const int AdminListMaxLines = 15;

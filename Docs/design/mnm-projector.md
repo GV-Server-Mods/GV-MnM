@@ -184,7 +184,7 @@ In `ModScripts/`:
 - `Job.cs`: one job: timers, waiting, build and repair loop, job log.
 - `BlockHelper.cs`: the queue and search (`BlockSource`), the MGP adapter.
 - `BuildPath.cs`: readers and builders.
-- `Session.cs`: the job loop and work budget, config and boost item, terminal viewer ping, Color Blocks.
+- `MnMSession.cs`: the job loop and work budget, config and boost item, terminal viewer ping, Color Blocks.
 - `Panel.cs`, `Terminal.cs`, `Actions.cs`, `Admin.cs`, `Rules.cs`: panel text, controls, toolbar actions, `/mnm`, rules.
 - `InventoryHelper.cs` (cargo), `Comms.cs` (network), `Config.cs`, `Settings.cs` (saved data), `ShipCore.cs` (Ship Core API), `Audio.cs` (terminal sounds), `MGP *.cs` (MGP API).
 

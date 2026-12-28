@@ -19,7 +19,7 @@ namespace AutoRepair
             myRule = StartState.Ready;
             myRuleSeconds = 0;
             if (!settings.Activated && Projector.IsWorking)
-                myRule = Session.Instance.RuleFor(this, out myRuleSeconds);
+                myRule = MnMSession.Instance.RuleFor(this, out myRuleSeconds);
         }
 
         private string RuleText()
@@ -38,7 +38,7 @@ namespace AutoRepair
         }
     }
 
-    public partial class Session
+    public partial class MnMSession
     {
         private List<IMyCubeGrid> constructScratch = new List<IMyCubeGrid>();
 

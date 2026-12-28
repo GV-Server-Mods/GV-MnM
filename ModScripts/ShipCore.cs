@@ -85,7 +85,7 @@ namespace AutoRepair
                 return null;
 
             if (!TableChecked)
-                TableChecked = Session.Instance.config.CheckRepairSpeedCores();
+                TableChecked = MnMSession.Instance.config.CheckRepairSpeedCores();
             return found.SubtypeId;
         }
 

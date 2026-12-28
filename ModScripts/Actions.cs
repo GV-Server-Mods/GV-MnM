@@ -10,7 +10,7 @@ using VRage.Utils;
 namespace AutoRepair
 {
     // Toolbar actions, made by the first M&M block on each machine; each does what its terminal control does.
-    public partial class Session
+    public partial class MnMSession
     {
         private const string ActionIconDir = "Textures\\GUI\\Icons\\Actions\\";
         private List<IMyTerminalAction> ownActions = new List<IMyTerminalAction>();

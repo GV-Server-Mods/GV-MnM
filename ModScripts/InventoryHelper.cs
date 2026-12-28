@@ -143,8 +143,8 @@ namespace AutoRepair
         {
             myInventoryBlocks.Clear();
 
-            if (!string.IsNullOrEmpty(Session.Instance.config.containerTag))
-                MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(aSearchGrid).SearchBlocksOfName(Session.Instance.config.containerTag, myInventoryBlocks, myIsValidInventoryBlock);
+            if (!string.IsNullOrEmpty(MnMSession.Instance.config.containerTag))
+                MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(aSearchGrid).SearchBlocksOfName(MnMSession.Instance.config.containerTag, myInventoryBlocks, myIsValidInventoryBlock);
             else
                 MyAPIGateway.TerminalActionsHelper.GetTerminalSystemForGrid(aSearchGrid).GetBlocksOfType(myInventoryBlocks, myIsValidInventoryBlock);
         }

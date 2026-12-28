@@ -17,7 +17,7 @@ using VRageMath;
 namespace AutoRepair
 {
     // The M&M's terminal controls, made once for every projector, and what they read and change.
-    public partial class Session
+    public partial class MnMSession
     {
         private bool controlsInit;
         private bool controlsCreated;
